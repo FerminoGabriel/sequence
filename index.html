@@ -149,7 +149,7 @@ function deck(){return Array.from({length:2},()=>['S','H','D','C'].flatMap(s=>['
 function create(config,rng=Math.random){
  const bots=['Iverson','Ana Paula','Gabriela','Gabriel'];
  const name=bots.includes(config.name)?config.name:'Gabriel';
- const partner=bots.includes(config.partner)&&config.partner!==name?config.partner:bots.find(n=>n!==name);
+ const partner=bots.includes(config.partner)&&config.partner!==name?config.partner:({'Gabriel':'Gabriela','Gabriela':'Gabriel','Iverson':'Ana Paula','Ana Paula':'Iverson'}[name]);
  const rivals=bots.filter(n=>n!==partner&&n!==name);
  config={...config,count:4,name,partner};
  const players=[{name,team:0},{name:rivals[0],team:1},{name:partner,team:0},{name:rivals[1],team:1}];
@@ -1484,11 +1484,17 @@ function queueFit(){requestAnimationFrame(()=>{fitTable();Speech.place();});}
 window.addEventListener('resize',queueFit);
 window.visualViewport?.addEventListener('resize',queueFit);
 new ResizeObserver(queueFit).observe($('arena'));
+const DEFAULT_SEQUENCE_PARTNERS={'Gabriel':'Gabriela','Gabriela':'Gabriel','Iverson':'Ana Paula','Ana Paula':'Iverson'};
+let sequencePartners={...DEFAULT_SEQUENCE_PARTNERS};
+try{
+ const stored=JSON.parse(localStorage.getItem('sequence-partners-v1')||'null');
+ if(stored&&Family.names.every(name=>Family.names.includes(stored[name])&&stored[name]!==name&&stored[stored[name]]===name))sequencePartners=stored;
+}catch{}
 function updateLineup(){
  const name=$('character').value;
  if(!name){$('lineup').textContent='Escolha um dos personagens disponíveis para entrar na mesa.';renderLobby();return;}
  for(const op of $('companion').options)op.disabled=op.value===name;
- if($('companion').value===name)$('companion').value=Family.names.find(n=>n!==name);
+ $('companion').value=sequencePartners[name]||DEFAULT_SEQUENCE_PARTNERS[name];
  const rivals=Family.names.filter(n=>n!==name&&n!==$('companion').value);
  $('lineup').textContent='Você: '+name+' · Sua dupla: '+$('companion').value+'. Rivais: '+rivals.join(' + ')+'.';
  renderLobby();
@@ -1528,10 +1534,9 @@ function nextChat(delay=6000+Math.random()*5000){
   line(0);
  },delay);
 }
-// A equipe do jogador que iniciou a partida mantém o azul em todos os aparelhos.
+// A dupla de Gabriel usa azul; a outra usa verde, em qualquer aparelho ou modo.
 function teamColor(team){
- if(!multiplayer?.enabled)return team;
- const anchor=state.players.find(p=>p.name===state.config.name)||state.players.find(p=>p.name==='Iverson');
+ const anchor=state.players.find(p=>p.name==='Gabriel');
  return anchor?(team===anchor.team?0:1):team;
 }
 function jackEyes(c){
@@ -1563,7 +1568,15 @@ $('banter-toggle').setAttribute('aria-pressed',String(prefs.banter));
 $('banter-toggle').onclick=()=>{prefs.banter=!prefs.banter;storageSet(SETTINGS,prefs);$('banter-toggle').setAttribute('aria-pressed',String(prefs.banter));stopChat();if(prefs.banter)nextChat(1500);toast(prefs.banter?'A resenha voltou!':'Conversas silenciadas.');};
 $('family-lobby').onclick=e=>{const person=e.target.closest('[data-intro]');if(person){lobbyIndex=Family.names.indexOf(person.dataset.intro);$('character').value=person.dataset.intro;updateLineup();}};
 $('history-button').onclick=()=>showModal('<span class="eyebrow">O QUE ACONTECEU NA MESA</span><h2>Últimas jogadas</h2><ol>'+state.log.map(l=>'<li>'+escapeHTML(l)+'</li>').join('')+'</ol>');
-$('companion').onchange=updateLineup;$('character').onchange=updateLineup;
+$('companion').onchange=()=>{
+ const name=$('character').value,partner=$('companion').value;
+ if(!Family.names.includes(name)||!Family.names.includes(partner)||name===partner)return;
+ const rivals=Family.names.filter(n=>n!==name&&n!==partner);
+ sequencePartners={[name]:partner,[partner]:name,[rivals[0]]:rivals[1],[rivals[1]]:rivals[0]};
+ storageSet('sequence-partners-v1',sequencePartners);
+ updateLineup();
+};
+$('character').onchange=updateLineup;
 updateLineup();renderLobby();fitTable();nextChat();
 function initial(name){return name.split(' ').map(n=>n[0]).slice(0,2).join('').toUpperCase();}
 let boardView=[];

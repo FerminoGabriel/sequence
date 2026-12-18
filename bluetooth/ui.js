@@ -25,7 +25,7 @@ function startBluetooth(){
  function apply(next){
   if(info?.room.id===next.room.id&&next.room.revision<info.room.revision)return;
   info=next;confirmed=structuredClone(next.state);if(optimistic&&next.room.revision>optimistic.revision){optimistic=null;busy=false;}
-  const names=namesFor(next.room.maxPlayers),chosen=Number.isInteger(next.seat);
+  const names=namesFor(next.room.maxPlayers),chosen=Number.isInteger(next.seat);document.body.classList.toggle('ble-six',names.length===6);
   if($('character').options.length!==names.length+1){$('character').replaceChildren(empty,...names.map(n=>new Option(n,n)));}
   $('character').value=chosen?names[next.seat]:'';$('character').disabled=next.room.status!=='waiting'&&chosen;
   for(const option of $('character').options){const seat=names.indexOf(option.value);option.disabled=seat<0||next.members.some(m=>m.seat===seat&&!m.you);}
@@ -73,4 +73,5 @@ function startBluetooth(){
  $('ble-search').onclick=async()=>{try{const s=await initialize();roomList.clear();paintRooms();await s.scan();}catch(e){status.textContent=e.message;toast(e.message);}};
  $('ble-leave').onclick=leave;$('brand').onclick=e=>{e.preventDefault();if(session?.role)menu();else location.assign(location.pathname);};
  window.addEventListener('pagehide',()=>session?.saveHost());
+ initialize().then(s=>s.scan()).catch(e=>{status.textContent=e.message;});
 }

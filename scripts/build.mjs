@@ -28,6 +28,7 @@ html=html.replaceAll('const next=await request(type,','const next=await roomTran
 html=html.replaceAll('const data=await request(type,','const data=await roomTransport.request(type,');
 // Never create a cloud client while entering Bluetooth.
 const anchor=" if(params.get('nearby')==='1'){startNearby();return;}";
+const phaseAt=html.indexOf(anchor);if(phaseAt<0)throw Error('Phase routing missing');html=html.slice(0,phaseAt)+" if(params.get('bluetooth')==='1'){location.replace(location.pathname+'?game=sequence&bluetooth=1');return;}\n"+html.slice(phaseAt);
 const at=html.lastIndexOf(anchor);if(at<0)throw Error('Online routing anchor missing');html=html.slice(0,at)+" if(params.get('bluetooth')==='1'){startBluetooth();return;}\n"+html.slice(at);
 once("const choices=[['On-line',''],['Offline · bots','&solo=1'],['Amigos próximos','&nearby=1']];","const choices=[['On-line',''],['Offline · bots','&solo=1'],['Amigos próximos','&nearby=1'],['Bluetooth','&bluetooth=1']];");
 once("for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+suffix;}","for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+(game==='phase10'&&suffix==='&bluetooth=1'?'&solo=1':suffix);}");

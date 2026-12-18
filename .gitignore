@@ -1,0 +1,10 @@
+node_modules/
+mobile/node_modules/
+mobile/android/
+mobile/ios/
+native-www/
+artifacts/
+.DS_Store
+*.keystore
+*.mobileprovision
+*.p12

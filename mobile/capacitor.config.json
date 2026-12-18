@@ -1,0 +1,8 @@
+{
+  "appId": "br.com.noitedejogos.sequence",
+  "appName": "Noite de Jogos",
+  "webDir": "../native-www",
+  "server": {"androidScheme": "https"},
+  "android": {"allowMixedContent": false},
+  "ios": {"contentInset": "automatic"}
+}

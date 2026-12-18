@@ -1,0 +1,8 @@
+{
+  "name": "noite-de-jogos-native",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {"android": "node ../scripts/prepare-native.mjs android", "ios": "node ../scripts/prepare-native.mjs ios"},
+  "dependencies": {"@capacitor/core": "7.4.3", "@capacitor/android": "7.4.3", "@capacitor/ios": "7.4.3"},
+  "devDependencies": {"@capacitor/cli": "7.4.3", "esbuild": "0.25.12"}
+}

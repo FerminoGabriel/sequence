@@ -91,6 +91,9 @@ dialog{border:1px solid #e8bd7455;border-radius:18px;background:#1b2434;color:va
 @media(max-height:750px){.hub-modes{margin-top:6px}.hub-intro .hub-mode-hint{font-size:10px}.night-hub{gap:12px}.hub-intro h1{font-size:clamp(30px,6vh,54px)}}
 @media(max-width:600px){.hub-modes{gap:4px}.hub-modes button{font-size:11px;padding:7px 9px}.game-modes a{font-size:10px;padding:5px}.hub-family{margin-top:0}.near-pair canvas{max-height:33dvh}.setup .online-actions{margin-top:6px}.game-modes{margin-top:4px}}
 
+.ble-controls{margin-top:10px}.ble-room{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px;border:1px solid #ffffff20;border-radius:8px;margin:6px 0;font-size:11px}.ble-room .secondary{width:auto;margin:0}.ble-rooms{max-height:140px;overflow:auto}.ble-controls .online-actions{display:flex;gap:8px}.ble-controls .online-actions button{flex:1}.ble-six .player.seat-top-left{left:27%;top:0;transform:translateX(-50%)}.ble-six .player.seat-top-right{left:73%;top:0;transform:translateX(-50%)}.ble-six .player .portrait{width:49px;height:54px}.ble-six .nameplate{min-width:70px}.ble-six .nameplate small{font-size:8px}.ble-six .family-lobby{grid-template-columns:repeat(6,1fr)}
+@media(max-width:600px){.ble-six .player .portrait{width:29px;height:32px}.ble-six .nameplate{min-width:55px}.ble-six .nameplate strong{font-size:8px}.ble-six .nameplate small{font-size:6px}.ble-six .player.seat-top-left{left:25%;top:0}.ble-six .player.seat-top-right{left:75%;top:0}.ble-six .player.seat-top{top:0}.ble-controls{margin-top:5px}.ble-rooms{max-height:92px}.ble-room{padding:4px}.ble-controls .field{margin-bottom:5px}.ble-controls select{padding:6px}.ble-six .family-lobby{grid-template-columns:repeat(3,1fr)}}
+
 </style>
 <script defer src="vendor/supabase.js"></script>
 </head><body>
@@ -147,14 +150,15 @@ const wild=c=>c==='JC'||c==='JD', remove=c=>c==='JH'||c==='JS';
 function shuffle(a,rng=Math.random){for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 function deck(){return Array.from({length:2},()=>['S','H','D','C'].flatMap(s=>['A','2','3','4','5','6','7','8','9','10','J','Q','K'].map(r=>r+s))).flat();}
 function create(config,rng=Math.random){
- const bots=['Iverson','Ana Paula','Gabriela','Gabriel'];
+ const bots=config.count===6?['Iverson','Ana Paula','Gabriela','Gabriel','Convidado 1','Convidado 2']:['Iverson','Ana Paula','Gabriela','Gabriel'];
  const name=bots.includes(config.name)?config.name:'Gabriel';
  const partner=bots.includes(config.partner)&&config.partner!==name?config.partner:({'Gabriel':'Gabriela','Gabriela':'Gabriel','Iverson':'Ana Paula','Ana Paula':'Iverson'}[name]);
  const rivals=bots.filter(n=>n!==partner&&n!==name);
- config={...config,count:4,name,partner};
- const players=[{name,team:0},{name:rivals[0],team:1},{name:partner,team:0},{name:rivals[1],team:1}];
+ config={...config,count:config.count===6?6:4,name,partner};
+ let players=[{name,team:0},{name:rivals[0],team:1},{name:partner,team:0},{name:rivals[1],team:1}];
+ if(config.count===6){const blue=['Gabriel','Gabriela','Convidado 1'],green=['Iverson','Ana Paula','Convidado 2'],own=blue.includes(name)?blue:green,other=blue.includes(name)?green:blue,allies=own.filter(n=>n!==name);players=[name,other[0],allies[0],other[1],allies[1],other[2]].map((n,i)=>({name:n,team:i%2}));}
  const s={version:2,config,players,board:Array(100).fill(null),sequences:[[],[]],hands:players.map(()=>[]),deck:shuffle(deck(),rng),discards:players.map(()=>[]),turn:0,phase:'play',exchanged:false,winner:null,move:0,passes:0,last:null,log:[]};
- players.forEach((_,p)=>{for(let i=0;i<(config.count===4?6:7);i++)s.hands[p].push(s.deck.pop());});
+ players.forEach((_,p)=>{for(let i=0;i<(config.count===6?5:config.count===4?6:7);i++)s.hands[p].push(s.deck.pop());});
  s.dealer=Math.floor(rng()*players.length);s.turn=(s.dealer+1)%players.length;
  return s;
 }
@@ -732,16 +736,210 @@ const NightMetrics = (() => {
 })();
 
 /* Mesa local autoritativa. Nunca acessa serviços externos. */
+/* BLE framing, application acknowledgements and bounded reassembly. No game data is logged. */
+(function(root){
+'use strict';
+const crc=bytes=>{let n=65535;for(const b of bytes){n^=b<<8;for(let i=0;i<8;i++)n=n&32768?(n<<1)^4129:n<<1;}return n&65535;};
+const bytes=v=>v instanceof Uint8Array?v:new Uint8Array(v);
+function frame(kind,id,index,total,data=new Uint8Array()){
+ const out=new Uint8Array(8+data.length);out.set([78,16|kind,id&255,id>>8,index,total]);out.set(data,8);
+ const sum=crc(new Uint8Array([...out.subarray(0,6),...data]));out[6]=sum&255;out[7]=sum>>8;return out;
+}
+function parse(input){const b=bytes(input);if(b.length<8||b[0]!==78||(b[1]>>4)!==1)return null;
+ if(crc(new Uint8Array([...b.subarray(0,6),...b.subarray(8)]))!==(b[6]|b[7]<<8))return null;
+ return {kind:b[1]&15,id:b[2]|b[3]<<8,index:b[4],total:b[5],data:b.slice(8)};
+}
+class Wire{
+ constructor({send,onMessage,onError=()=>{},mtu=20,timeout=5000,retries=3,encode,decode}){Object.assign(this,{sendRaw:send,onMessage,onError,mtu,timeout,retries,encode,decode});this.next=1;this.queue=Promise.resolve();this.assemblies=new Map();this.seen=new Map();this.closed=false;this.pending=null;this.inbox=Promise.resolve();}
+ send(message){const task=()=>this.transmit(message);const p=this.queue.then(task,task);this.queue=p.catch(()=>{});return p;}
+ async transmit(message){
+  if(this.closed)throw Error('Conexão Bluetooth encerrada.');
+  const data=bytes(await this.encode(message));if(!data.length||data.length>48000)throw Error('Estado da mesa excedeu o limite Bluetooth.');
+  const size=Math.max(12,Math.min(504,this.mtu-8)),total=Math.ceil(data.length/size);if(total>255)throw Error('MTU insuficiente para esta mensagem.');
+  const id=this.next++;if(this.next>65535)this.next=1;
+  let resolve,reject;const ack=new Promise((a,b)=>{resolve=a;reject=b;});ack.catch(()=>{});this.pending={id,resolve,reject};
+  try{
+   for(let attempt=0;attempt<=this.retries;attempt++){
+    for(let i=0;i<total;i++){if(this.closed)throw Error('Conexão Bluetooth encerrada.');await this.sendRaw(frame(0,id,i,total,data.subarray(i*size,(i+1)*size)));}
+    let timer;const received=await Promise.race([ack.then(()=>true),new Promise(r=>timer=setTimeout(()=>r(false),this.timeout))]).finally(()=>clearTimeout(timer));
+    if(received)return;if(attempt===this.retries)throw Error('O aparelho não confirmou a mensagem Bluetooth.');
+   }
+  }finally{this.pending=null;}
+ }
+ receive(input){const task=()=>this.accept(input);this.inbox=this.inbox.then(task,task).catch(this.onError);}
+ async accept(input){
+  if(this.closed)return;const f=parse(input);if(!f)return;
+  if(f.kind===1){if(this.pending?.id===f.id)this.pending.resolve();return;}
+  if(f.kind!==0||!f.total||f.index>=f.total)return;
+  const now=Date.now();for(const [id,a] of this.assemblies)if(now-a.at>15000)this.assemblies.delete(id);
+  for(const [id,at] of this.seen)if(now-at>60000)this.seen.delete(id);
+  if(this.seen.has(f.id)){await this.sendRaw(frame(1,f.id,0,0));return;}
+  let a=this.assemblies.get(f.id);if(!a){if(this.assemblies.size>=8)return;a={at:now,total:f.total,parts:new Map(),length:0};this.assemblies.set(f.id,a);}
+  if(a.total!==f.total)return;
+  if(!a.parts.has(f.index)){a.parts.set(f.index,f.data);a.length+=f.data.length;}
+  if(a.length>48000){this.assemblies.delete(f.id);return;}if(a.parts.size!==a.total)return;
+  const data=new Uint8Array(a.length);let offset=0;for(let i=0;i<a.total;i++){const part=a.parts.get(i);data.set(part,offset);offset+=part.length;}
+  this.assemblies.delete(f.id);const message=await this.decode(data);
+  this.seen.set(f.id,now);while(this.seen.size>128)this.seen.delete(this.seen.keys().next().value);
+  // Delivery queues are separate: game replies must not block frame acknowledgements.
+  this.delivery=(this.delivery||Promise.resolve()).then(()=>this.onMessage(message)).catch(this.onError);
+  await this.sendRaw(frame(1,f.id,0,0));
+ }
+ close(){this.closed=true;this.pending?.reject(Error('Conexão Bluetooth interrompida.'));this.assemblies.clear();}
+}
+const base64=b=>{let s='';for(const x of bytes(b))s+=String.fromCharCode(x);return btoa(s);};
+const unbase64=s=>{if(typeof s!=='string'||s.length>100000)throw Error('Pacote Bluetooth inválido.');return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
+function codec(zip){return {encode:v=>zip.gzipSync(new TextEncoder().encode(JSON.stringify(v))),decode:b=>{let length=0,chunks=[];const unzip=new zip.Gunzip(chunk=>{length+=chunk.length;if(length>65536)throw Error('Mensagem Bluetooth grande demais.');chunks.push(chunk);});unzip.push(b,true);const out=new Uint8Array(length);let p=0;for(const c of chunks){out.set(c,p);p+=c.length;}return JSON.parse(new TextDecoder().decode(out));}};}
+root.NightBleWire={Wire,frame,parse,crc,base64,unbase64,codec};
+if(typeof module!=='undefined')module.exports=root.NightBleWire;
+})(globalThis);
+
+/* Shared room protocol. Rules and private projections stay in the existing NearbyTable. */
+(function(root){
+'use strict';
+function diff(old,next){const out={};for(const key of Object.keys(next)){const a=old?.[key],b=next[key];if(JSON.stringify(a)===JSON.stringify(b))continue;if(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length){const changes=[];b.forEach((v,i)=>{if(JSON.stringify(a[i])!==JSON.stringify(v))changes.push([i,v]);});if(JSON.stringify(changes).length<JSON.stringify(b).length)out[key]={a:changes};else out[key]={v:b};}else out[key]={v:b};}return out;}
+function patch(old,changes){const out=structuredClone(old);for(const [key,value] of Object.entries(changes)){if('a'in value){if(!Array.isArray(out[key]))throw Error('Estado divergente.');for(const [i,v] of value.a){if(!Number.isInteger(i)||i<0||i>=out[key].length)throw Error('Índice inválido.');out[key][i]=v;}}else out[key]=value.v;}return out;}
+function checksum(value){const s=JSON.stringify(value);let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return(h>>>0).toString(16);}
+class Publisher{
+ constructor(){this.last=null;}
+ packet(view,force=false){const next=structuredClone(view);if(!this.last||force){this.last=next;return {t:'snapshot',view:next,hash:checksum(next)};}
+  const packet={t:'delta',base:this.last.room.revision,revision:next.room.revision,changes:diff(this.last,next),stateChanges:this.last.state&&next.state?diff(this.last.state,next.state):null,hash:checksum(next)};
+  if(packet.stateChanges)delete packet.changes.state;
+  this.last=next;return packet;
+ }
+}
+class Replica{
+ constructor(){this.view=null;}
+ apply(message){let next;if(message.t==='snapshot')next=message.view;else{if(!this.view||message.base!==this.view.room.revision)throw Error('Revisão Bluetooth divergente.');next=patch(this.view,message.changes);if(message.stateChanges)next.state=patch(this.view.state,message.stateChanges);}if(checksum(next)!==message.hash)throw Error('A mesa precisa sincronizar novamente.');this.view=next;return structuredClone(next);}
+}
+function tableClass(Base){return class BluetoothTable extends Base{
+ constructor(E,names,{saved,now=()=>Date.now()}={}){super(E,'sequence',names);this.now=now;this.roomId=saved?.roomId||crypto.randomUUID();this.receipts=new Map(saved?.receipts||[]);this.proofs=new Map(saved?.proofs||[]);this.members.get('host').online=true;
+  if(saved?.state){this.state=saved.state;this.revision=saved.revision||0;this.members=new Map(saved.members);for(const [id,m] of this.members){m.online=id==='host';if(id!=='host')m.disconnectedAt=now();}}
+ }
+ connect(id,proof){if(!/^[a-f0-9-]{16,80}$/i.test(id)||typeof proof!=='string'||proof.length<32||proof.length>100)throw Error('Identidade Bluetooth inválida.');if(this.proofs.has(id)&&this.proofs.get(id)!==proof)throw Error('Este lugar pertence a outro aparelho.');if(!this.members.has(id)){if(this.members.size>=this.names.length)throw Error('A sala está cheia.');this.members.set(id,{seat:null});this.proofs.set(id,proof);}const m=this.members.get(id);m.online=true;delete m.disconnectedAt;this.revision++;}
+ disconnect(id){const m=this.members.get(id);if(m&&id!=='host'){m.online=false;m.disconnectedAt=this.now();this.revision++;}}
+ command(id,request){if(!request||typeof request.id!=='string'||request.id.length>140)throw Error('Comando inválido.');let list=this.receipts.get(id)||[];const receipt=list.find(x=>x.id===request.id);if(receipt)return {...receipt,duplicate:true};if(!this.members.get(id)?.online)throw Error('Reconecte-se à mesa.');
+  if(!['pick','chat','start','rematch','play','draw','exchange','pass'].includes(request.action))throw Error('Comando indisponível nesta mesa.');
+  let error=null;try{super.dispatch(id,request.action,request.params||{},request.revision);}catch(e){error=e.message;}
+  const result={id:request.id,ok:!error,error};list.push(result);this.receipts.set(id,list.slice(-128));return result;
+ }
+ needsBot(){const s=this.state;if(!s||s.winner!==null)return false;const m=[...this.members.values()].find(m=>this.names[m.seat]===s.players[s.turn].name);return !m||(!m.online&&this.now()-m.disconnectedAt>=20000);}
+ view(id){const v=super.view(id);v.room.id=this.roomId;v.room.maxPlayers=this.names.length;v.members=[...this.members].map(([key,m])=>({seat:m.seat,you:key===id,online:!!m.online}));if(v.state)for(const p of v.state.players){const m=[...this.members.values()].find(m=>this.names[m.seat]===p.name);p.human=!!m;p.online=!!m?.online;}return v;}
+ save(){return {v:1,roomId:this.roomId,state:this.state,revision:this.revision,members:[...this.members],proofs:[...this.proofs],receipts:[...this.receipts]};}
+ };}
+// Same intention/snapshot contract for cloud and BLE; no rules in either adapter.
+root.NightRoomTransport={supabase:request=>({request,kind:'supabase'}),bluetooth:request=>({request,kind:'bluetooth'}),Publisher,Replica,diff,patch,checksum,tableClass};
+if(typeof module!=='undefined')module.exports=root.NightRoomTransport;
+})(globalThis);
+
+(function(root){
+'use strict';
+const {Wire,base64,unbase64,codec}=root.NightBleWire;
+const {Publisher,Replica}=root.NightRoomTransport;
+const text=new TextEncoder();
+function saved(key,fallback=null){try{return JSON.parse(localStorage.getItem(key)||'null')||fallback;}catch{return fallback;}}
+function persist(key,value){try{localStorage.setItem(key,JSON.stringify(value));}catch{throw Error('O aparelho não conseguiu salvar o progresso. Libere espaço antes de jogar.');}}
+const identity=()=>{let id=saved('ble-identity-v1');if(!id){id={id:crypto.randomUUID(),proof:base64(crypto.getRandomValues(new Uint8Array(32)))};persist('ble-identity-v1',id);}return id;};
+async function hostKeys(){let key=saved('ble-host-key-v1');if(!key){const pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);key={privateKey:await crypto.subtle.exportKey('jwk',pair.privateKey),publicKey:await crypto.subtle.exportKey('jwk',pair.publicKey)};persist('ble-host-key-v1',key);}return {privateKey:await crypto.subtle.importKey('jwk',key.privateKey,{name:'ECDH',namedCurve:'P-256'},false,['deriveBits']),publicKey:key.publicKey};}
+async function shared(privateKey,publicKey,room,nonce){const pub=await crypto.subtle.importKey('jwk',publicKey,{name:'ECDH',namedCurve:'P-256'},false,[]),bits=await crypto.subtle.deriveBits({name:'ECDH',public:pub},privateKey,256),material=await crypto.subtle.importKey('raw',bits,'HKDF',false,['deriveKey']);return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:text.encode(room+'|'+nonce),info:text.encode('Noite-de-Jogos-BLE-v1')},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
+class Session{
+ constructor(plugin,{onStatus=()=>{},onView=()=>{},onRooms=()=>{},onError=()=>{},Table,engine,names}){Object.assign(this,{plugin,onStatus,onView,onRooms,onError,Table,engine,names});this.links=new Map();this.pending=new Map();this.replica=new Replica();this.serial=0;this.started=crypto.randomUUID();this.listeners=[];this.closed=false;this.reconnectDelay=1000;this.waiting=false;this.lastRender='';this.candidates=new Map();}
+ async initialize(){
+  if(!crypto.subtle)throw Error('Este sistema não oferece a criptografia necessária para proteger as cartas.');
+  this.me=identity();
+  for(const [event,fn] of [['room',r=>{this.candidates.set(r.id,r);this.onRooms(r);} ],['connection',e=>this.connection(e)],['packet',e=>this.links.get(e.peerId)?.wire.receive(unbase64(e.data))],['failure',e=>this.fail(Error(e.message))]])this.listeners.push(await this.plugin.addListener(event,fn));
+  const status=await this.plugin.initialize();this.codec=codec(root.fflate);this.onStatus(status.enabled?'Bluetooth pronto.':'Ative o Bluetooth do aparelho.');
+  this.heartbeat=setInterval(()=>{for(const link of this.links.values())if(link.authenticated){if(Date.now()-link.receivedAt>22000)this.drop(link,Error('A conexão Bluetooth não respondeu.'));else if(this.role==='guest')this.secure(link,{t:'ping'}).catch(e=>this.drop(link,e));}},5000);return status;
+ }
+ async host(maxPlayers=4,resume=false){
+  await this.plugin.stopScan();this.role='host';this.keys=await hostKeys();const old=resume?saved('ble-host-room-v1'):null;
+  this.names=maxPlayers===6?[...this.names.slice(0,4),'Convidado 1','Convidado 2']:this.names.slice(0,4);
+  this.table=new this.Table(this.engine,this.names,{saved:old});this.meta={v:1,game:'sequence',roomId:this.table.roomId,host:'Anfitrião',players:1,maxPlayers:this.names.length};
+  await this.plugin.startHost({metadata:JSON.stringify(this.meta),name:'NJ|Mesa|1/'+this.names.length});this.saveHost();this.publish();this.onStatus('Sala criada. Aguardando os amigos próximos.');
+  this.tick=setInterval(()=>{if(this.table?.needsBot()){const key=this.table.state.turn+':'+this.table.state.move;if(this.botKey!==key){this.botKey=key;this.botAt=Date.now()+5200;}if(Date.now()>=this.botAt){this.table.bot();this.botKey=null;this.publish();}}else this.botKey=null;},500);
+ }
+ async scan(){if(this.role)throw Error('Saia da sala atual para buscar outra.');await this.plugin.startScan();this.onStatus('Buscando salas Bluetooth próximas…');}
+ async join(room){await this.plugin.stopScan();this.role='guest';this.target=room;persist('ble-last-room-v1',room);this.onStatus('Conectando à sala…');await this.plugin.connect({peerId:room.id});}
+ async connection(event){
+  if(this.closed)return;
+  try{
+   if(!event.connected){const link=this.links.get(event.peerId);link?.wire.close();this.links.delete(event.peerId);if(this.role==='host'&&link?.identity){this.table.disconnect(link.identity);this.publish();}else if(this.role==='guest'){this.waiting=true;this.onStatus('Conexão perdida. Reconectando à mesma sala…');this.scheduleReconnect();}return;}
+   if(this.role==='guest'&&event.metadata){const meta=JSON.parse(event.metadata);if(meta.v!==1||meta.game!=='sequence'||!meta.roomId)throw Error('Sala incompatível. Atualize os aplicativos.');if(this.target?.roomId&&meta.roomId!==this.target.roomId){await this.plugin.disconnect({peerId:event.peerId});this.waiting=true;this.scheduleReconnect();return;}this.target={...this.target,id:event.peerId,roomId:meta.roomId};persist('ble-last-room-v1',this.target);this.roomId=meta.roomId;}
+   const previous=this.links.get(event.peerId);previous?.wire.close();
+   const link={peerId:event.peerId,sendCount:0,receiveCount:0,publisher:new Publisher(),outbox:Promise.resolve(),receivedAt:Date.now()};
+   link.wire=new Wire({send:data=>this.plugin.send({peerId:event.peerId,data:base64(data)}),mtu:Math.max(20,event.mtu||20),...this.codec,onMessage:m=>this.message(link,m),onError:e=>this.drop(link,e)});this.links.set(event.peerId,link);
+   link.handshakeTimer=setTimeout(()=>{if(!link.identity&&!link.authenticated)this.drop(link,Error('Tempo de conexão Bluetooth esgotado.'));},15000);
+   if(this.role==='guest'){link.ephemeral=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);link.nonce=base64(crypto.getRandomValues(new Uint8Array(24)));await link.wire.send({t:'key',v:1,roomId:this.roomId,nonce:link.nonce,pub:await crypto.subtle.exportKey('jwk',link.ephemeral.publicKey)});}
+  }catch(e){this.fail(e);await this.plugin.disconnect({peerId:event.peerId}).catch(()=>{});}
+ }
+ async message(link,message){
+  try{
+   if(message.t==='key'){
+    if(link.key)throw Error('Handshake Bluetooth duplicado.');
+    if(this.role==='host'){
+     if(message.v!==1||message.roomId!==this.table.roomId||typeof message.nonce!=='string'||message.nonce.length>80)throw Error('Sala Bluetooth incompatível.');
+     link.nonce=message.nonce;link.key=await shared(this.keys.privateKey,message.pub,this.table.roomId,link.nonce);
+     await link.wire.send({t:'key',v:1,pub:this.keys.publicKey,roomId:this.table.roomId});
+    }else{
+     if(message.v!==1||message.roomId!==this.roomId)throw Error('Resposta de outra sala.');
+     const pin=saved('ble-host-pin-'+this.roomId),current=JSON.stringify([message.pub.x,message.pub.y]);if(pin&&pin!==current)throw Error('A identidade do anfitrião mudou. Saia e confirme a sala antes de entrar novamente.');persist('ble-host-pin-'+this.roomId,current);
+     link.key=await shared(link.ephemeral.privateKey,message.pub,this.roomId,link.nonce);await this.secure(link,{t:'hello',id:this.me.id,proof:this.me.proof});
+    }return;
+   }
+   if(!link.key||message.t!=='secure'||!Number.isSafeInteger(message.n)||message.n<=link.receiveCount)throw Error('Mensagem Bluetooth fora de ordem.');
+   const room=this.role==='host'?this.table.roomId:this.roomId,dir=this.role==='host'?'c2h':'h2c';
+   const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:unbase64(message.iv),additionalData:text.encode(room+'|'+link.nonce+'|'+dir+'|'+message.n)},link.key,unbase64(message.data));if(raw.byteLength>65536)throw Error('Mensagem grande demais.');const body=await this.codec.decode(new Uint8Array(raw));link.receiveCount=message.n;link.receivedAt=Date.now();
+   if(this.role==='host'){
+    if(body.t==='hello'){
+     if(link.identity)throw Error('Identificação duplicada.');this.table.connect(body.id,body.proof);for(const other of this.links.values())if(other!==link&&other.identity===body.id){other.identity=null;this.drop(other,Error('O aparelho reconectou.'));}
+     link.identity=body.id;link.authenticated=true;clearTimeout(link.handshakeTimer);await this.secure(link,{t:'accepted'});this.publish(true);return;
+    }
+    if(!link.identity)throw Error('Identifique o aparelho primeiro.');
+    if(body.t==='sync'){await this.secure(link,link.publisher.packet(this.table.view(link.identity),true));return;}
+    if(body.t==='ping'){await this.secure(link,{t:'pong'});return;}
+    if(body.t==='leave'){if(!this.table.state){this.table.remove(link.identity);this.table.proofs.delete(link.identity);}else this.table.disconnect(link.identity);link.identity=null;this.publish();await this.plugin.disconnect({peerId:link.peerId});return;}
+    if(body.t!=='command'||JSON.stringify(body).length>4096)throw Error('Comando Bluetooth inválido.');
+    const result=this.table.command(link.identity,body);await this.secure(link,{t:'ack',...result});this.publish(!!result.error||!!result.duplicate);return;
+   }
+   if(body.t==='accepted'){link.authenticated=true;clearTimeout(link.handshakeTimer);this.waiting=false;this.reconnectDelay=1000;clearTimeout(this.reconnectTimer);this.reconnectTimer=null;if(this.reconnectScanning){this.reconnectScanning=false;await this.plugin.stopScan();}this.onStatus('Conectado à mesa Bluetooth.');return;}
+   if(body.t==='snapshot'||body.t==='delta'){try{this.onView(this.replica.apply(body));}catch{await this.secure(link,{t:'sync'});}return;}
+   if(body.t==='ack'){const request=this.pending.get(body.id);if(request){clearTimeout(request.timer);this.pending.delete(body.id);body.ok?request.resolve(true):request.reject(Error(body.error));}return;}
+   if(body.t==='closed'){this.waiting=true;this.onStatus('O anfitrião encerrou a sala. O progresso ficou salvo no aparelho dele.');return;}
+  }catch(e){this.drop(link,e);}
+ }
+ secure(link,body){const task=async()=>{if(this.closed||!link.key)throw Error('Bluetooth desconectado.');const n=++link.sendCount,iv=crypto.getRandomValues(new Uint8Array(12)),room=this.role==='host'?this.table.roomId:this.roomId,dir=this.role==='host'?'h2c':'c2h';const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:text.encode(room+'|'+link.nonce+'|'+dir+'|'+n)},link.key,await this.codec.encode(body));await link.wire.send({t:'secure',n,iv:base64(iv),data:base64(data)});};const result=link.outbox.then(task);link.outbox=result.catch(()=>{});return result;}
+ async request(action,params={},revision){
+  const command={t:'command',id:this.me.id+':'+this.started+':'+(++this.serial),action,params,revision};
+  if(this.role==='host'){const result=this.table.command('host',command);this.publish(!!result.error);if(result.error)throw Error(result.error);return true;}
+  const link=[...this.links.values()].find(l=>l.authenticated);if(!link||this.waiting)throw Error('Aguarde a reconexão ao anfitrião.');
+  return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(command.id);this.secure(link,{t:'sync'}).catch(()=>{});reject(Error('Aguardando confirmação da mesa. Confira a conexão.'));},25000);this.pending.set(command.id,{resolve,reject,timer});this.secure(link,command).catch(e=>{clearTimeout(timer);this.pending.delete(command.id);reject(e);});});
+ }
+ publish(force=false){if(!this.table||this.closed)return;this.saveHost();this.onView(this.table.view('host'));
+  for(const link of this.links.values())if(link.identity){link.latestForce=link.latestForce||force;if(link.publishing){link.dirty=true;continue;}
+   const send=async()=>{link.publishing=true;try{do{link.dirty=false;const full=link.latestForce;link.latestForce=false;await this.secure(link,link.publisher.packet(this.table.view(link.identity),full));}while(link.dirty&&!this.closed);}catch(e){this.drop(link,e);}finally{link.publishing=false;}};send();}
+  const chosen=this.table.members.get('host').seat;this.meta.host=chosen===null?'Anfitrião':this.names[chosen];this.meta.players=[...this.table.members.values()].filter(m=>m.online).length;
+  const signature=JSON.stringify(this.meta);if(signature!==this.metaSignature){this.metaSignature=signature;this.plugin.updateHost({metadata:signature,name:'NJ|'+this.meta.host.slice(0,8)+'|'+this.meta.players+'/'+this.names.length}).catch(e=>this.fail(e));}
+ }
+ saveHost(){if(this.table)persist('ble-host-room-v1',{...this.table.save(),names:this.names});}
+ scheduleReconnect(){if(this.closed||this.reconnectTimer)return;this.reconnectTimer=setTimeout(async()=>{this.reconnectTimer=null;try{if(!this.reconnectScanning){this.reconnectScanning=true;await this.plugin.startScan();}const alternate=this.reconnectDelay>2000?[...this.candidates.values()].find(r=>r.id!==this.target.id&&Date.now()-(r.tried||0)>15000):null;if(alternate)alternate.tried=Date.now();await this.plugin.connect({peerId:alternate?.id||this.target.id});}catch{this.reconnectDelay=Math.min(10000,this.reconnectDelay*1.5);this.scheduleReconnect();}},this.reconnectDelay);}
+ drop(link,error){clearTimeout(link.handshakeTimer);link.wire.close();this.plugin.disconnect({peerId:link.peerId}).catch(()=>{});this.fail(error);}
+ fail(error){this.onError(error);}
+ async close(){if(this.closed)return;clearInterval(this.tick);clearInterval(this.heartbeat);clearTimeout(this.reconnectTimer);this.saveHost();if(this.role==='guest'){const link=[...this.links.values()].find(l=>l.authenticated);if(link)await Promise.race([this.secure(link,{t:'leave'}),new Promise(r=>setTimeout(r,1000))]).catch(()=>{});}this.closed=true;for(const link of this.links.values()){clearTimeout(link.handshakeTimer);link.wire.close();}for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(Error('Você saiu da sala.'));}this.pending.clear();await this.plugin.stop();for(const l of this.listeners)await l.remove();}
+}
+root.NightBleSession={Session,saved,persist,shared,hostKeys,identity};
+if(typeof module!=='undefined')module.exports=root.NightBleSession;
+})(globalThis);
+
 class NearbyTable {
  constructor(engine,game,names){this.E=engine;this.game=game;this.names=names;this.members=new Map([['host',{seat:null}]]);this.state=null;this.revision=0;this.chat=[];this.message=0;}
- add(id){if(this.members.has(id))return;if(this.members.size>=4)throw Error('A mesa já tem quatro pessoas.');this.members.set(id,{seat:null});this.revision++;}
+ add(id){if(this.members.has(id))return;if(this.members.size>=this.names.length)throw Error('A mesa está cheia.');this.members.set(id,{seat:null});this.revision++;}
  remove(id){if(id!=='host'){this.members.delete(id);this.revision++;}}
  status(){return !this.state?'waiting':this.state.winner===null?'playing':'over';}
  record(s,text){s.log.unshift(text);s.log=s.log.slice(0,35);}
  dispatch(id,type,p={},revision){
   const m=this.members.get(id),E=this.E;if(!m)throw Error('Conecte-se à mesa novamente.');
   if(type==='pick'){
-   if(!Number.isInteger(p.seat)||p.seat<0||p.seat>3)throw Error('Escolha um personagem.');
+   if(!Number.isInteger(p.seat)||p.seat<0||p.seat>=this.names.length)throw Error('Escolha um personagem.');
    if(this.state&&m.seat!==null)throw Error('Seu personagem está reservado até o fim da partida.');
    if([...this.members].some(([key,v])=>key!==id&&v.seat===p.seat))throw Error('Esse personagem já foi escolhido.');m.seat=p.seat;
   }else if(type==='chat'){
@@ -752,13 +950,13 @@ class NearbyTable {
    if(type==='rematch'){if(this.status()!=='over')throw Error('Aguarde o fim da partida.');this.state=null;}
    else{
     if(this.state)throw Error('A partida já começou.');if([...this.members.values()].some(v=>v.seat===null))throw Error('Todos precisam escolher um personagem.');
-    this.state=E.create({count:4,name:this.names[m.seat],partner:p.partner,difficulty:['easy','medium','hard'].includes(p.difficulty)?p.difficulty:'medium'});
+    this.state=E.create({count:this.names.length,name:this.names[m.seat],partner:p.partner,difficulty:['easy','medium','hard'].includes(p.difficulty)?p.difficulty:'medium'});
    }
   }else{
    if(revision!==this.revision)throw Error('A mesa mudou. Sua mão foi atualizada; tente novamente.');
    if(!this.state||this.status()!=='playing'||m.seat===null||this.state.players[this.state.turn].name!==this.names[m.seat])throw Error('Aguarde sua vez.');
    // Rejeições do motor não podem deixar uma mutação parcial na mesa.
-   const s=structuredClone(this.state),target=Number.isInteger(p.target)&&p.target>=0&&p.target<4?(s.turn+p.target)%4:-1;
+   const s=structuredClone(this.state),target=Number.isInteger(p.target)&&p.target>=0&&p.target<s.players.length?(s.turn+p.target)%s.players.length:-1;
    if(this.game==='phase10'){
     if(type==='pdraw')E.draw(s,p.source);
     else if(type==='playphase'){if(!Array.isArray(p.ids))throw Error('Selecione as cartas da fase.');E.lay(s,p.ids);}
@@ -786,7 +984,7 @@ class NearbyTable {
   const member=this.members.get(id);if(!member)throw Error('Mesa encerrada.');
   let view=null;const s=this.state;
   if(s&&member.seat!==null){
-   const viewer=s.players.findIndex(p=>p.name===this.names[member.seat]),order=[0,1,2,3].map(n=>(viewer+n)%4),index=i=>order.indexOf(i),team=s.players[viewer].team;
+   const viewer=s.players.findIndex(p=>p.name===this.names[member.seat]),order=s.players.map((_,n)=>(viewer+n)%s.players.length),index=i=>order.indexOf(i),team=s.players[viewer].team;
    const people=order.map(i=>({...s.players[i],human:[...this.members.values()].some(m=>this.names[m.seat]===s.players[i].name),online:[...this.members.values()].some(m=>this.names[m.seat]===s.players[i].name)}));
    view={...s,players:people,hands:order.map(i=>i===viewer?s.hands[i]:[]),handCounts:order.map(i=>s.hands[i].length),deck:[],deckCount:s.deck.length,turn:index(s.turn),dealer:index(s.dealer),last:s.last?{...s.last,player:index(s.last.player)}:null};
    if(this.game==='phase10')Object.assign(view,{progress:order.map(i=>s.progress[i]),scores:order.map(i=>s.scores[i]),laid:order.map(i=>s.laid[i]),skips:order.map(i=>s.skips[i]),tiebreak:s.tiebreak?.map(index)||null,winner:s.winner===null?null:index(s.winner),roundResult:s.roundResult?{winner:index(s.roundResult.winner),penalties:order.map(i=>s.roundResult.penalties[i]),completed:order.map(i=>s.roundResult.completed[i])}:null});
@@ -833,6 +1031,7 @@ const NearbyLink=(()=>{
 
 /* Instalação e atualizações do aplicativo, reutilizando a mesma página. */
 (() => {
+ if(window.Capacitor?.isNativePlatform?.())return;
  if (!('serviceWorker' in navigator) || !['http:','https:'].includes(location.protocol)) return;
  let installPrompt = null;
  let registration = null;
@@ -924,10 +1123,10 @@ function nightHub(){
  document.querySelector('.brand').innerHTML='<b>✦</b><span>NOITE DE JOGOS<small>A FAMÍLIA TEM LUGAR MARCADO</small></span>';document.querySelector('.topbar nav').replaceChildren();
  const modes=document.createElement('div');modes.className='hub-modes';modes.setAttribute('aria-label','Como jogar');
  const hint=document.createElement('p');hint.className='hub-mode-hint';
- const choices=[['On-line',''],['Offline · bots','&solo=1'],['Amigos próximos','&nearby=1']];
- function chooseMode(suffix){for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+suffix;}for(const b of modes.children)b.setAttribute('aria-pressed',String(b.dataset.mode===suffix));hint.textContent=suffix==='&nearby=1'?'Mesmo Wi-Fi ou hotspot · convite por QR Code · sem internet':suffix==='&solo=1'?'Você e os bots · partida salva neste aparelho · sem internet':'Sala da família · requer internet';}
+ const choices=[['On-line',''],['Offline · bots','&solo=1'],['Amigos próximos','&nearby=1'],['Bluetooth','&bluetooth=1']];
+ function chooseMode(suffix){for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+(game==='phase10'&&suffix==='&bluetooth=1'?'&solo=1':suffix);}for(const b of modes.children)b.setAttribute('aria-pressed',String(b.dataset.mode===suffix));hint.textContent=suffix==='&bluetooth=1'?'Sequence · Bluetooth exige aplicativo Android/iPhone':suffix==='&nearby=1'?'Mesmo Wi-Fi ou hotspot · convite por QR Code · sem internet':suffix==='&solo=1'?'Você e os bots · partida salva neste aparelho · sem internet':'Sala da família · requer internet';}
  for(const [label,suffix] of choices){const b=document.createElement('button');b.type='button';b.className='quiet';b.dataset.mode=suffix;b.textContent=label;b.onclick=()=>chooseMode(suffix);modes.append(b);}
- document.querySelector('.hub-intro').append(modes,hint);chooseMode(navigator.onLine?'':'&solo=1');
+ document.querySelector('.hub-intro').append(modes,hint);chooseMode(window.Capacitor?.isNativePlatform?.()?'&bluetooth=1':navigator.onLine?'':'&solo=1');
  const cache=document.createElement('span');cache.id='offline-ready';cache.className='offline-ready';cache.textContent='Preparando o app para usar sem internet…';document.querySelector('.hub-foot').append(document.createElement('br'),cache);
  const paintCache=()=>{if(document.documentElement.dataset.appCache==='ready')cache.textContent='✓ Jogos preparados para abrir sem internet neste aparelho';};paintCache();window.addEventListener('night-cache-ready',paintCache);
  const adjust=()=>document.documentElement.style.setProperty('--app-height',(window.visualViewport?.height||innerHeight)+'px');adjust();window.visualViewport?.addEventListener('resize',adjust);
@@ -1210,6 +1409,7 @@ function startNearby(){
  const panel=document.createElement('section');panel.id='room-chat';panel.setAttribute('aria-label','Chat da sala');panel.innerHTML='<div id="chat-messages" role="log" aria-live="polite"></div><form id="chat-form"><span id="chat-title">Chat</span><input id="chat-input" type="text" maxlength="300" placeholder="Fale com a mesa…" aria-label="Mensagem para a sala" autocomplete="off"><button class="primary" type="submit" aria-label="Enviar mensagem">Enviar ↗</button></form><p id="chat-status" role="status"></p>';document.body.append(panel);
  let lastToken=null,client,channel,info=null,queue=Promise.resolve(),refreshTimer,botTimer,heartbeatTimer,lastMessage=0,unread=0,ended=false,connected=false,joining=false;
  const voice=createRoomVoice({request,getInfo:()=>info,audio,toast});
+ const roomTransport=NightRoomTransport.supabase((type,params)=>request(type,params));
  const gameActions=new Set(['play','draw','pass','exchange','pdraw','playphase','hit','rearrange','discard']);
  const queuedReads=new Map();
  let optimistic=null,awaitingSync=false,deferred=null;
@@ -1344,7 +1544,7 @@ function startNearby(){
    if(type==='sync'&&!needsRefresh())return true;
    try{
     forceSync=false;
-    const data=await request(type,{...params,...(changesGame?{revision:baseRevision}:{})});
+    const data=await roomTransport.request(type,{...params,...(changesGame?{revision:baseRevision}:{})});
     if(changesGame)optimistic=null;
     if(!data.left)apply(data,changesGame);else voice.stop();
     if(deferred&&!optimistic){const latest=deferred;deferred=null;apply(latest);}
@@ -1399,7 +1599,7 @@ function startNearby(){
    client ||= window.supabase.createClient(ONLINE_CONFIG.url,ONLINE_CONFIG.key);
    const {data:{session}}=await client.auth.getSession();
    if(!session){const {error}=await client.auth.signInAnonymously();if(error)throw error;}
-   apply(await request('join'));
+   apply(await roomTransport.request('join'));
    clearInterval(heartbeatTimer);heartbeatTimer=setInterval(()=>{if(!document.hidden)action('heartbeat');},20000);
   }catch(e){connected=false;setStatus('Não foi possível entrar: '+e.message+'. Toque em Reconectar.');}
   finally{joining=false;}
@@ -1555,7 +1755,7 @@ function renderPeople(){
   const last=state.discards[i].at(-1);
   return '<div class="player '+pos+' t'+teamColor(pl.team)+(state.turn===i?' active':'')+(currentSpeaker===pl.name?' speaking':'')+'" data-speaker="'+escapeHTML(pl.name)+'">'+portrait(pl.name)+'<div class="nameplate"><strong><span class="team-mark">'+(teamColor(pl.team)===0?'●':'◆')+'</span>'+escapeHTML(pl.name)+'</strong><small>'+role+(multiplayer?.enabled?(pl.human?(pl.online?' · on-line':' · bot temporário'):' · bot'):'')+(state.turn===i?' · sua vez':'')+'</small>'+(last?'<span class="last-card" title="Última carta: '+E.fullLabel(last)+'">'+E.label(last)+'</span>':'')+(state.turn===i&&i>0&&state.phase==='play'&&(!multiplayer?.enabled||!pl.human||!pl.online)?'<span class="turn-progress"><i></i></span>':'')+'</div></div>';
  };
- $('players').innerHTML=state.players.slice(1).map((pl,k)=>seat(pl,k+1,state.players.length===2?'seat-top':k===0?'seat-left':k===1?'seat-top':'seat-right')).join('');
+ $('players').innerHTML=state.players.slice(1).map((pl,k)=>seat(pl,k+1,state.players.length===6?['seat-left','seat-top-left','seat-top','seat-top-right','seat-right'][k]:state.players.length===2?'seat-top':k===0?'seat-left':k===1?'seat-top':'seat-right')).join('');
  $('human-seat').className='human-seat t'+teamColor(0)+(state.turn===0?' active':'');
  $('human-seat').dataset.speaker=state.players[0].name;
  $('human-seat').classList.toggle('speaking',currentSpeaker===state.players[0].name);
@@ -1611,13 +1811,13 @@ function render(){
  const renderStarted=performance.now();
  const p=state.players[state.turn],myTurn=state.turn===0&&state.phase==='play'&&!paused&&!multiplayer?.pending;
  const card=state.hands[0][selected],legal=myTurn&&selected>=0?E.legal(state,card,0):[];
- $('game-mode').textContent=(state.config.count===4?'DUPLAS · ':'DUELO · ')+({easy:'FÁCIL',medium:'MÉDIO',hard:'DIFÍCIL'}[state.config.difficulty]);
+ $('game-mode').textContent=(state.config.count===6?'TRIOS · ':state.config.count===4?'DUPLAS · ':'DUELO · ')+({easy:'FÁCIL',medium:'MÉDIO',hard:'DIFÍCIL'}[state.config.difficulty]);
  renderPeople();
  $('game').classList.toggle('sequence-own-turn',state.turn===0&&state.winner===null&&!paused);
  $('game').classList.toggle('sequence-turn-active',state.winner===null&&!paused);
  $('board').classList.toggle('selecting',legal.length>0);
  renderSequenceBoard(legal);
- $('score').innerHTML=[0,1].map(t=>'<div class="score-row"><span class="'+(teamColor(t)===0?'blue':'green')+'">'+(t===0?(state.config.count===4?'Sua dupla':'Você'):(state.config.count===4?'Dupla rival':escapeHTML(state.players[1].name)))+'</span><div class="score-dots" aria-label="'+state.sequences[t].length+' de 2 sequências">'+[0,1].map(n=>'<b class="score-dot '+(state.sequences[t].length>n?'filled':'')+'">'+(state.sequences[t].length>n?'★':'○')+'</b>').join('')+'</div></div>').join('');
+ $('score').innerHTML=[0,1].map(t=>'<div class="score-row"><span class="'+(teamColor(t)===0?'blue':'green')+'">'+(t===0?(state.config.count===6?'Seu trio':state.config.count===4?'Sua dupla':'Você'):(state.config.count===6?'Trio rival':state.config.count===4?'Dupla rival':escapeHTML(state.players[1].name)))+'</span><div class="score-dots" aria-label="'+state.sequences[t].length+' de 2 sequências">'+[0,1].map(n=>'<b class="score-dot '+(state.sequences[t].length>n?'filled':'')+'">'+(state.sequences[t].length>n?'★':'○')+'</b>').join('')+'</div></div>').join('');
  $('deck-count').textContent=(state.deckCount??state.deck.length)+' cartas';
  $('history').innerHTML=state.log.map(l=>'<li>'+escapeHTML(l)+'</li>').join('');
  $('hand-count').textContent=state.hands[0].length+' cartas';
@@ -1739,6 +1939,83 @@ if(new URLSearchParams(location.search).get("solo")==="1")$("brand").onclick=e=>
 createDelayReminder(()=>({state,online:!!multiplayer?.enabled,paused}));
 
 /* Executado no mesmo escopo da interface dos jogos. */
+function startBluetooth(){
+ const setup=$('setup'),startButton=setup.querySelector('button[type=submit]');
+ const native=!!window.Capacitor?.isNativePlatform?.();
+ setup.querySelector('h2').textContent='Mesa Bluetooth';toggle('continue',false);
+ if(!native||!window.SequenceBleNative){
+  startButton.disabled=true;const note=document.createElement('p');note.className='lineup';note.textContent='O multiplayer Bluetooth exige a versão nativa do Noite de Jogos para Android ou iPhone. No navegador, use os modos on-line, bots ou amigos próximos pelo Wi-Fi.';setup.prepend(note);
+  showModal('<h2>Bluetooth no aplicativo</h2><p>As salas Bluetooth funcionam no aplicativo nativo para Android e iPhone. Este navegador não oferece o servidor e a descoberta necessários.</p><p>Use os outros modos enquanto estiver na versão web.</p><button class="primary" id="ble-web-back">Escolher outro modo</button>');$('ble-web-back').onclick=()=>location.assign(location.pathname);return;
+ }
+ let session=null,initializing=null,info=null,confirmed=null,optimistic=null,busy=false,ended=false,lastMessage=0,gameSignature='',wake=null;
+ const roomList=new Map();const namesFor=count=>count===6?[...Family.names,'Convidado 1','Convidado 2']:Family.names;
+ const status=document.createElement('p');status.className='lineup';status.setAttribute('role','status');setup.prepend(status);status.textContent='Crie uma sala ou entre em uma mesa próxima. Basta ativar o Bluetooth e permitir o acesso.';
+ const controls=document.createElement('div');controls.className='ble-controls';controls.innerHTML='<label class="field">Mesa<select id="ble-size"><option value="4">4 jogadores · duas duplas</option><option value="6">6 jogadores · dois trios</option></select></label><div class="online-actions"><button type="button" class="secondary" id="ble-create">Criar sala</button><button type="button" class="secondary" id="ble-search">Buscar salas próximas</button></div><div id="ble-rooms" class="ble-rooms" role="list" aria-live="polite"></div><button type="button" class="quiet hidden" id="ble-leave">Sair da sala</button>';setup.append(controls);
+ const nav=document.createElement('button');nav.className='quiet';nav.textContent='Bluetooth';document.querySelector('.topbar nav').prepend(nav);
+ const panel=document.createElement('section');panel.id='room-chat';panel.innerHTML='<div id="chat-messages" role="log" aria-live="polite"></div><form id="chat-form"><span id="chat-title">Bluetooth</span><input id="chat-input" maxlength="300" autocomplete="off" aria-label="Mensagem para a sala Bluetooth" placeholder="Fale com a mesa…" disabled><button type="submit" class="primary" disabled>Enviar ↗</button></form><p id="chat-status" role="status"></p>';document.body.append(panel);
+ const empty=new Option('Escolha seu personagem…','');empty.disabled=true;$('character').prepend(empty);$('character').value='';$('character').disabled=true;startButton.disabled=true;
+ function paintRooms(){const box=$('ble-rooms');box.replaceChildren();const rooms=[...roomList.values()].filter(r=>Date.now()-r.seen<16000);if(!rooms.length){const p=document.createElement('p');p.className='lineup';p.textContent='Nenhuma sala encontrada ainda. Peça para um amigo tocar em Criar sala.';box.append(p);}for(const room of rooms){const row=document.createElement('div');row.className='ble-room';row.setAttribute('role','listitem');const label=document.createElement('span');label.textContent=room.name+' · '+room.players+'/'+room.maxPlayers+' jogadores';const enter=document.createElement('button');enter.type='button';enter.className='secondary';enter.textContent='Entrar';enter.onclick=async()=>{enter.disabled=true;try{await session.join(room);}catch(e){toast(e.message);enter.disabled=false;}};row.append(label,enter);box.append(row);}}
+ const prune=setInterval(()=>{if(session&&!session.role)paintRooms();},4000);
+ async function initialize(){if(session)return session;if(initializing)return initializing;initializing=(async()=>{
+  if(!window.fflate)await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='vendor/fflate.js';script.onload=resolve;script.onerror=()=>reject(Error('Os arquivos Bluetooth não foram incluídos no aplicativo.'));document.head.append(script);});
+  const Table=NightRoomTransport.tableClass(NearbyTable),random=()=>crypto.getRandomValues(new Uint32Array(1))[0]/4294967296;
+  const engine={...E,create:c=>E.create(c,random),choose:(s,l)=>E.choose(s,l,random),exchange:(s,i)=>E.exchange(s,i,random),finish:s=>E.finish(s,random)};
+  const created=new NightBleSession.Session(window.SequenceBleNative,{Table,engine,names:Family.names,onView:apply,onStatus:text=>{status.textContent=text;if(state)render();},onRooms:r=>{roomList.set(r.id,{...r,seen:Date.now()});paintRooms();},onError:e=>{status.textContent=e.message;toast(e.message);}});
+  try{const capabilities=await created.initialize();session=created;$('ble-create').disabled=!capabilities.canHost;return created;}catch(e){await created.close().catch(()=>{});throw e;}
+ })();try{return await initializing;}finally{initializing=null;}}
+ function apply(next){
+  if(info?.room.id===next.room.id&&next.room.revision<info.room.revision)return;
+  info=next;confirmed=structuredClone(next.state);if(optimistic&&next.room.revision>optimistic.revision){optimistic=null;busy=false;}
+  const names=namesFor(next.room.maxPlayers),chosen=Number.isInteger(next.seat);
+  if($('character').options.length!==names.length+1){$('character').replaceChildren(empty,...names.map(n=>new Option(n,n)));}
+  $('character').value=chosen?names[next.seat]:'';$('character').disabled=next.room.status!=='waiting'&&chosen;
+  for(const option of $('character').options){const seat=names.indexOf(option.value);option.disabled=seat<0||next.members.some(m=>m.seat===seat&&!m.you);}
+  $('companion').closest('label').classList.toggle('hidden',names.length===6);$('companion').disabled=!next.host;
+  setup.querySelectorAll('input[name=difficulty]').forEach(el=>el.disabled=!next.host);
+  $('ble-size').disabled=true;$('ble-create').classList.add('hidden');$('ble-search').classList.add('hidden');$('ble-rooms').classList.add('hidden');$('ble-leave').classList.remove('hidden');
+  startButton.disabled=!next.host||next.room.status!=='waiting'||next.members.some(m=>m.seat===null);
+  startButton.textContent=!chosen?'Escolha seu personagem':next.host?'Iniciar partida':'Aguardando o anfitrião';
+  setup.querySelector('h2').textContent='Sala de '+(next.members.find(m=>m.you&&next.host)?.seat!==undefined&&next.host?names[next.seat]||'Anfitrião':'amigos')+' · '+next.members.filter(m=>m.online).length+'/'+names.length;
+  $('chat-input').disabled=!chosen;$('chat-form').querySelector('button').disabled=!chosen;
+  for(const message of next.chat)if(message.id>lastMessage){if(Date.now()-Date.parse(message.created_at)<22000)Speech.say(message.speaker,message.body,true);lastMessage=message.id;}
+  const chat=$('chat-messages');chat.replaceChildren();for(const m of next.chat.slice(-3)){const p=document.createElement('p');p.textContent=m.speaker+': '+m.body;chat.append(p);}
+  if(names.length===4)updateLineup();else{renderLobby();$('lineup').textContent='Dois trios · cinco cartas por pessoa · duas sequências para vencer.';}
+  window.NightAppSession={active:next.room.status==='playing',mode:'bluetooth'};
+  if(next.state){
+   document.body.classList.toggle('ble-six',names.length===6);
+   if(!optimistic){const signature=JSON.stringify(next.state);const previous=state;state=next.state;if(previous&&JSON.stringify(previous.hands[0])!==JSON.stringify(state.hands[0]))selected=-1;
+    if($('game').classList.contains('hidden')){closeModal();showGame();}else if(signature!==gameSignature)render();gameSignature=signature;
+    if(previous&&state.move>previous.move)audio.fx(state.winner!==null?'win':state.last?.claims?'sequence':'place');
+   }
+   if(state.winner!==null&&!ended){ended=true;setTimeout(()=>multiplayer.result(),400);}
+  }else if(next.room.status==='waiting'){const previous=state;state=null;ended=false;toggle('home',true);toggle('game',false);toggle('pause',false);if(previous){closeModal();nextChat();}}
+  if(state)$('game-mode').textContent='BLUETOOTH · '+(names.length===6?'TRIOS':'DUPLAS');queueFit();
+ }
+ async function action(type,params={}){
+  if(type==='leave'){await leave();return true;}if(!session||!info)return false;
+  const gameplay=['play','draw','exchange','pass'].includes(type);if(gameplay&&(busy||session.waiting))return false;
+  try{if(gameplay){state=projectGameAction(E,state,'sequence',type,params);optimistic={revision:info.room.revision};busy=true;selected=-1;render();}
+   const transport=NightRoomTransport.bluetooth((t,p)=>session.request(t,p,info.room.revision));await transport.request(type,params);return true;
+  }catch(e){optimistic=null;busy=false;state=structuredClone(confirmed);if(state)render();toast(e.message);return false;
+  }finally{if(!optimistic){busy=false;if(state)render();}}
+ }
+ function decorateLobby(){if(!info)return;const names=namesFor(info.room.maxPlayers);if(names.length===6)for(const n of names.slice(4)){const item=document.createElement('div');item.className='lobby-person';item.dataset.intro=n;item.innerHTML=portrait(n)+'<strong>'+n+'</strong><small></small>';$('family-lobby').append(item);}
+  document.querySelectorAll('[data-intro]').forEach(el=>{const seat=names.indexOf(el.dataset.intro),member=info.members.find(m=>m.seat===seat);el.classList.toggle('taken',!!member&&!member.you);el.querySelector('small').textContent=member?(member.you?'Você':member.online?'Conectado':'Reconectando…'):'Bot · lugar disponível';});}
+ async function leave(){clearInterval(prune);await session?.close();await wake?.release().catch(()=>{});location.assign(location.pathname);}
+ function menu(){showModal('<h2>Mesa Bluetooth</h2><p>'+escapeHTML(status.textContent)+'</p><p>Mantenha os aparelhos próximos e o aplicativo aberto. O anfitrião salva a partida e coordena os turnos.</p><div class="actions"><button class="primary" id="ble-return">Voltar</button><button class="secondary" id="ble-exit">Sair da sala</button></div>');$('ble-return').onclick=closeModal;$('ble-exit').onclick=leave;}
+ multiplayer={enabled:true,get pending(){return busy||!!session?.waiting;},action,decorateLobby,start:()=>action('start',{partner:$('companion').value,difficulty:new FormData(setup).get('difficulty')}),menu,result:()=>{showModal('<div class="result">'+finaleMarkup()+'<h2>'+(state.winner==='draw'?'Deu empate!':state.winner===0?'Sua equipe venceu!':'A equipe rival venceu!')+'</h2><p>Placar: '+state.sequences[0].length+' × '+state.sequences[1].length+'</p><div class="actions">'+(info.host?'<button class="primary" id="ble-rematch">Jogar outra</button>':'<p>Aguarde o anfitrião iniciar outra.</p>')+'<button class="secondary" id="ble-end-exit">Sair da sala</button></div></div>');if($('ble-rematch'))$('ble-rematch').onclick=()=>action('rematch');$('ble-end-exit').onclick=leave;}};
+ $('character').onchange=()=>action('pick',{seat:namesFor(info?.room.maxPlayers).indexOf($('character').value)});
+ $('family-lobby').onclick=e=>{const item=e.target.closest('[data-intro]');if(item&&info&&!item.classList.contains('taken'))action('pick',{seat:namesFor(info.room.maxPlayers).indexOf(item.dataset.intro)});};
+ $('chat-form').onsubmit=async e=>{e.preventDefault();const input=$('chat-input'),text=input.value.trim();if(text&&await action('chat',{text}))input.value='';};nav.onclick=menu;
+ $('ble-create').onclick=async()=>{try{const s=await initialize(),old=NightBleSession.saved('ble-host-room-v1');
+   const host=async resume=>{closeModal();await s.host(resume?old.names.length:Number($('ble-size').value),resume);};
+   if(old?.state?.winner===null){showModal('<h2>Retomar a mesa salva?</h2><p>Os amigos reconectam automaticamente quando a mesma sala reaparecer.</p><button id="ble-restore" class="primary">Retomar partida</button><button id="ble-new" class="secondary">Criar nova sala</button>');$('ble-restore').onclick=()=>host(true).catch(e=>toast(e.message));$('ble-new').onclick=()=>host(false).catch(e=>toast(e.message));}else await host(false);
+  }catch(e){status.textContent=e.message;toast(e.message);}};
+ $('ble-search').onclick=async()=>{try{const s=await initialize();roomList.clear();paintRooms();await s.scan();}catch(e){status.textContent=e.message;toast(e.message);}};
+ $('ble-leave').onclick=leave;$('brand').onclick=e=>{e.preventDefault();if(session?.role)menu();else location.assign(location.pathname);};
+ window.addEventListener('pagehide',()=>session?.saveHost());
+}
+
 function startNearby(){
  const setup=$('setup'),startButton=setup.querySelector('button[type=submit]'),saveKey='night-nearby-'+GAME;
  let table=null,role=null,info=null,revision=-1,guest=null,pendingOffer=null,scanStop=null,scanGeneration=0,botTimer=null,botKey='',ended=false,busy=false,closed=false,wake=null;
@@ -1879,6 +2156,7 @@ function startNearby(){
  const modes=document.createElement('div');modes.className='online-actions game-modes';
  for(const [label,suffix] of [['On-line',''],['Offline · bots','&solo=1'],['Amigos próximos','&nearby=1']]){const a=document.createElement('a');a.className='quiet';a.textContent=label;a.href=location.pathname+'?game='+GAME+suffix;modes.append(a);}
  $('setup').append(modes);
+ if(params.get('bluetooth')==='1'){startBluetooth();return;}
  if(params.get('nearby')==='1'){startNearby();return;}
  if(!navigator.onLine&&params.get('solo')!=='1'){location.replace(location.pathname+'?game='+GAME+'&solo=1');return;}
  const solo=new URLSearchParams(location.search).get('solo')==='1';
@@ -1893,6 +2171,7 @@ function startNearby(){
  const panel=document.createElement('section');panel.id='room-chat';panel.setAttribute('aria-label','Chat da sala');panel.innerHTML='<div id="chat-messages" role="log" aria-live="polite"></div><form id="chat-form"><span id="chat-title">Chat</span><input id="chat-input" type="text" maxlength="300" placeholder="Fale com a mesa…" aria-label="Mensagem para a sala" autocomplete="off"><button class="primary" type="submit" aria-label="Enviar mensagem">Enviar ↗</button></form><p id="chat-status" role="status"></p>';document.body.append(panel);
  let lastToken=null,client,channel,info=null,queue=Promise.resolve(),refreshTimer,botTimer,heartbeatTimer,lastMessage=0,unread=0,ended=false,connected=false,joining=false;
  const voice=createRoomVoice({request,getInfo:()=>info,audio,toast});
+ const roomTransport=NightRoomTransport.supabase((type,params)=>request(type,params));
  const gameActions=new Set(['play','draw','pass','exchange','pdraw','playphase','hit','rearrange','discard']);
  const queuedReads=new Map();
  let optimistic=null,awaitingSync=false,deferred=null;
@@ -2027,7 +2306,7 @@ function startNearby(){
    if(type==='sync'&&!needsRefresh())return true;
    try{
     forceSync=false;
-    const data=await request(type,{...params,...(changesGame?{revision:baseRevision}:{})});
+    const data=await roomTransport.request(type,{...params,...(changesGame?{revision:baseRevision}:{})});
     if(changesGame)optimistic=null;
     if(!data.left)apply(data,changesGame);else voice.stop();
     if(deferred&&!optimistic){const latest=deferred;deferred=null;apply(latest);}
@@ -2082,7 +2361,7 @@ function startNearby(){
    client ||= window.supabase.createClient(ONLINE_CONFIG.url,ONLINE_CONFIG.key);
    const {data:{session}}=await client.auth.getSession();
    if(!session){const {error}=await client.auth.signInAnonymously();if(error)throw error;}
-   apply(await request('join'));
+   apply(await roomTransport.request('join'));
    clearInterval(heartbeatTimer);heartbeatTimer=setInterval(()=>{if(!document.hidden)action('heartbeat');},20000);
   }catch(e){connected=false;setStatus('Não foi possível entrar: '+e.message+'. Toque em Reconectar.');}
   finally{joining=false;}

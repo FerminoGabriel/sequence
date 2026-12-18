@@ -91,6 +91,9 @@ dialog{border:1px solid #e8bd7455;border-radius:18px;background:#1b2434;color:va
 @media(max-height:750px){.hub-modes{margin-top:6px}.hub-intro .hub-mode-hint{font-size:10px}.night-hub{gap:12px}.hub-intro h1{font-size:clamp(30px,6vh,54px)}}
 @media(max-width:600px){.hub-modes{gap:4px}.hub-modes button{font-size:11px;padding:7px 9px}.game-modes a{font-size:10px;padding:5px}.hub-family{margin-top:0}.near-pair canvas{max-height:33dvh}.setup .online-actions{margin-top:6px}.game-modes{margin-top:4px}}
 
+
+/* Guided local pairing, readable QR on small iPhones. */
+.near-pair canvas{max-width:min(100%,360px);max-height:42dvh;image-rendering:pixelated;border:10px solid #fff;box-sizing:content-box;color-scheme:light}.near-pair [hidden]{display:none!important}.near-pair details{font-size:12px;margin:8px 0}.near-pair summary{cursor:pointer;color:var(--gold);padding:5px 0}.near-pair h2{margin:3px 0 10px}.near-pair>p{margin:8px 0}.near-pair .actions{gap:7px;margin:8px 0}.near-pair video{display:block;width:min(100%,360px);aspect-ratio:1;object-fit:cover;margin:auto;max-height:none}.near-preparing{width:28px;height:28px;border:3px solid #ffffff30;border-top-color:var(--gold);border-radius:50%;margin:20px auto;animation:near-spin 1s linear infinite}@keyframes near-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.near-preparing{animation:none}}
 </style>
 <script defer src="vendor/supabase.js"></script>
 </head><body>
@@ -798,39 +801,60 @@ class NearbyTable {
 
 /* Pareamento manual WebRTC: só candidatos locais, sem STUN, TURN ou sinalização externa. */
 const NearbyLink=(()=>{
- let libraries;
- function ready(){return libraries||(libraries=Promise.all(['fflate','qrcode','jsqr'].map(name=>new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='vendor/'+name+'.js';script.onload=resolve;script.onerror=()=>reject(Error('Abra o app uma vez com internet e aguarde a preparação offline.'));document.head.append(script);}))).catch(e=>{libraries=null;throw e;}));}
- async function encode(value){await ready();const bytes=fflate.gzipSync(new TextEncoder().encode(JSON.stringify(value)));return 'NJ1.'+btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');}
- async function decode(text){await ready();let code=String(text).trim();if(!code.startsWith('NJ1.')){try{code=new URL(code).hash.slice(1);}catch{}}
-  if(!/^NJ1\.[\w-]{20,8000}$/.test(code))throw Error('Código de pareamento inválido. Use o QR Code ou copie o código completo.');
-  let value;try{const bytes=Uint8Array.from(atob(code.slice(4).replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));const raw=fflate.gunzipSync(bytes);if(raw.length>20000)throw Error();value=JSON.parse(new TextDecoder().decode(raw));}catch{throw Error('Código incompleto ou danificado. Copie novamente.');}
-  if(value.v!==1||!['offer','answer'].includes(value.kind)||!['sequence','phase10'].includes(value.game)||typeof value.id!=='string'||value.id.length>100||typeof value.nonce!=='string'||value.nonce.length>100||value.sdp?.type!==value.kind||typeof value.sdp.sdp!=='string')throw Error('Código de pareamento incompatível.');return value;
+ const loading=new Map(),alphabet='0123456789ABCDEFGHIJKLMNOPQRSTUV';
+ const symbols={fflate:'fflate',qrcode:'qrcode',jsqr:'jsQR'};
+ function load(name){
+  if(globalThis[symbols[name]])return Promise.resolve();if(loading.has(name))return loading.get(name);
+  const promise=new Promise((resolve,reject)=>{const script=document.createElement('script');let timer;
+   const fail=()=>{clearTimeout(timer);script.remove();loading.delete(name);reject(Error('Não foi possível carregar os arquivos offline. Abra o jogo com internet, atualize e tente novamente.'));};
+   script.src='vendor/'+name+'.js';script.onload=()=>{clearTimeout(timer);globalThis[symbols[name]]?resolve():fail();};script.onerror=fail;timer=setTimeout(fail,12000);document.head.append(script);
+  });loading.set(name,promise);return promise;
  }
- async function qr(canvas,code){await ready();const q=qrcode(0,'L');q.addData(code);q.make();const count=q.getModuleCount(),scale=Math.max(2,Math.floor(420/(count+8)));canvas.width=canvas.height=(count+8)*scale;const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#10141e';for(let y=0;y<count;y++)for(let x=0;x<count;x++)if(q.isDark(y,x))ctx.fillRect((x+4)*scale,(y+4)*scale,scale,scale);}
+ const ready=()=>load('fflate');
+ function base32(data){let bits=0,value=0,out='';for(const b of data){value=(value<<8)|b;bits+=8;while(bits>=5){bits-=5;out+=alphabet[(value>>>bits)&31];value&=(1<<bits)-1;}}if(bits)out+=alphabet[(value<<(5-bits))&31];return out;}
+ function unbase32(text){let bits=0,value=0,out=[];for(const ch of text){const n=alphabet.indexOf(ch);if(n<0)throw Error();value=(value<<5)|n;bits+=5;if(bits>=8){bits-=8;out.push((value>>>bits)&255);value&=(1<<bits)-1;}}if(value)throw Error();return new Uint8Array(out);}
+ function unzip(bytes){let size=0,parts=[];const stream=new fflate.Gunzip(part=>{size+=part.length;if(size>20000)throw Error();parts.push(part);});stream.push(bytes,true);const data=new Uint8Array(size);let offset=0;for(const part of parts){data.set(part,offset);offset+=part.length;}return new TextDecoder().decode(data);}
+ async function encode(value){await ready();const compact=[2,value.game==='sequence'?0:1,value.kind==='offer'?0:1,value.id,value.nonce,value.sdp.sdp];return 'NJ2.'+base32(fflate.gzipSync(new TextEncoder().encode(JSON.stringify(compact)),{level:9}));}
+ function extract(text){let code=String(text).trim();if(!/^NJ[12]\./.test(code)){try{const url=new URL(code);code=decodeURIComponent(url.hash.slice(1));}catch{}}
+  code=code.replace(/\s/g,'');if(!/^NJ(?:1\.[\w-]{20,8000}|2\.[0-9A-V]{20,18000})$/.test(code))throw Error('Este convite está incompleto. Leia o QR inteiro ou cole o link/código completo.');return code;
+ }
+ async function decode(text){await ready();const code=extract(text);let value;try{
+  if(code.startsWith('NJ2.')){const p=JSON.parse(unzip(unbase32(code.slice(4))));if(!Array.isArray(p)||p.length!==6||p[0]!==2||![0,1].includes(p[1])||![0,1].includes(p[2]))throw Error();const kind=p[2]===0?'offer':'answer';value={v:1,game:p[1]===0?'sequence':'phase10',kind,id:p[3],nonce:p[4],sdp:{type:kind,sdp:p[5]}};}
+  else{let data=code.slice(4).replaceAll('-','+').replaceAll('_','/');data+='='.repeat((4-data.length%4)%4);value=JSON.parse(unzip(Uint8Array.from(atob(data),c=>c.charCodeAt(0))));}
+ }catch{throw Error('Não conseguimos ler esse convite. Tente outra vez ou use Compartilhar link.');}
+  if(value.v!==1||!['offer','answer'].includes(value.kind)||!['sequence','phase10'].includes(value.game)||typeof value.id!=='string'||value.id.length>100||typeof value.nonce!=='string'||value.nonce.length>100||value.sdp?.type!==value.kind||typeof value.sdp.sdp!=='string'||value.sdp.sdp.length>18000)throw Error('Convite incompatível. Atualize o jogo nos dois aparelhos.');return value;
+ }
+ async function qr(canvas,code){await load('qrcode');const q=qrcode(0,'L');q.addData(code,code.startsWith('NJ2.')?'Alphanumeric':'Byte');q.make();const count=q.getModuleCount(),scale=Math.max(3,Math.floor(600/(count+8)));canvas.width=canvas.height=(count+8)*scale;const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#000';for(let y=0;y<count;y++)for(let x=0;x<count;x++)if(q.isDark(y,x))ctx.fillRect((x+4)*scale,(y+4)*scale,scale,scale);}
+ async function prepare(){
+  const apple=/iPad|iPhone|iPod/.test(navigator.userAgent)||(/Mac/.test(navigator.platform)&&navigator.maxTouchPoints>1)||(/Safari/.test(navigator.userAgent)&&!/Chrome|Chromium|Android/.test(navigator.userAgent));
+  if(!apple||!navigator.mediaDevices?.getUserMedia)return()=>{};
+  try{const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});return()=>stream.getTracks().forEach(track=>track.stop());}
+  catch{return()=>{};} // Some Safari versions gather local candidates even without capture permission.
+ }
  function peer(onMessage,onState){
-  if(!window.RTCPeerConnection)throw Error('Este navegador não oferece conexão local. Use uma versão atual do Chrome ou Safari.');
-  const pc=new RTCPeerConnection({iceServers:[]}),link={pc,channel:null,closed:false,close(){if(link.closed)return;link.closed=true;clearTimeout(link.failure);link.channel?.close();pc.close();onState('closed',link);},send(value){if(link.channel?.readyState!=='open')throw Error('O aparelho está desconectado. Faça o pareamento novamente.');const text=JSON.stringify(value);if(text.length>100000)throw Error('Mensagem muito grande.');link.channel.send(text);}};
+  if(!window.RTCPeerConnection)throw Error('Abra este jogo no Safari atualizado para conectar os aparelhos.');
+  const pc=new RTCPeerConnection({iceServers:[]}),link={pc,channel:null,closed:false,close(){if(link.closed)return;link.closed=true;link.cancelGather?.();clearTimeout(link.failure);link.channel?.close();pc.close();onState('closed',link);},send(value){if(link.channel?.readyState!=='open')throw Error('O aparelho está desconectado. Convide-o novamente.');const text=JSON.stringify(value);if(text.length>100000)throw Error('Mensagem muito grande.');link.channel.send(text);}};
   function attach(channel){link.channel=channel;channel.onopen=()=>onState('open',link);channel.onclose=()=>link.close();channel.onerror=()=>link.close();channel.onmessage=event=>{if(typeof event.data!=='string'||event.data.length>100000)return;try{onMessage(JSON.parse(event.data),link);}catch(e){console.warn('Mensagem local rejeitada:',e.message);}};}
-  pc.ondatachannel=event=>attach(event.channel);link.attach=attach;
-  pc.onconnectionstatechange=()=>{clearTimeout(link.failure);if(pc.connectionState==='failed')link.close();else if(pc.connectionState==='disconnected')link.failure=setTimeout(()=>link.close(),10000);};
-  return link;
+  pc.ondatachannel=event=>attach(event.channel);link.attach=attach;pc.onconnectionstatechange=()=>{clearTimeout(link.failure);if(pc.connectionState==='failed')link.close();else if(pc.connectionState==='disconnected')link.failure=setTimeout(()=>link.close(),12000);};return link;
  }
  async function gather(link,description){
-  await link.pc.setLocalDescription(description);
-  if(link.pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>finish(),7000);const change=()=>{if(link.pc.iceGatheringState==='complete')finish();};function finish(){clearTimeout(timeout);link.pc.removeEventListener('icegatheringstatechange',change);link.closed?reject(Error('Pareamento cancelado.')):resolve();}link.pc.addEventListener('icegatheringstatechange',change);});
-  const sdp=link.pc.localDescription;if(!sdp?.sdp.includes('a=candidate:'))throw Error('Não encontramos uma rede local. Ative o Wi-Fi e conecte os aparelhos à mesma rede ou hotspot.');return {type:sdp.type,sdp:sdp.sdp};
+  await link.pc.setLocalDescription(description);if(link.closed)throw Error('Convite cancelado.');
+  if(link.pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timeout=setTimeout(finish,10000);function change(){if(link.pc.iceGatheringState==='complete')finish();}function finish(){clearTimeout(timeout);link.cancelGather=null;link.pc.removeEventListener('icegatheringstatechange',change);link.closed?reject(Error('Convite cancelado.')):resolve();}link.cancelGather=finish;link.pc.addEventListener('icegatheringstatechange',change);change();});
+  const sdp=link.pc.localDescription;if(!sdp?.sdp.includes('a=candidate:'))throw Error('O Safari não liberou a conexão local. Conecte os dois aparelhos ao mesmo Wi-Fi/hotspot e permita a câmera deste site antes de tentar novamente.');return {type:sdp.type,sdp:sdp.sdp};
  }
  async function scan(container,onCode,onError){
-  await ready();if(!navigator.mediaDevices?.getUserMedia)throw Error('A câmera exige o app aberto por HTTPS. Você também pode colar o código.');
-  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:640}},audio:false});
-  const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=stream;container.replaceChildren(video);const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});let stopped=false,last=0,frame;
-  const stop=()=>{if(stopped)return;stopped=true;cancelAnimationFrame(frame);stream.getTracks().forEach(t=>t.stop());video.srcObject=null;container.replaceChildren();};
+  await load('jsqr');if(!navigator.mediaDevices?.getUserMedia)throw Error('Abra pelo Safari usando o endereço HTTPS do jogo.');
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:1280}},audio:false});
+  const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.setAttribute('playsinline','');video.setAttribute('webkit-playsinline','');video.setAttribute('muted','');video.srcObject=stream;container.replaceChildren(video);
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});let stopped=false,last=0,frame;
+  const stop=()=>{if(stopped)return;stopped=true;cancelAnimationFrame(frame);stream.getTracks().forEach(t=>t.stop());video.pause();video.srcObject=null;container.replaceChildren();};
   try{await video.play();}catch(e){stop();throw e;}
-  function read(now){if(stopped)return;if(now-last>220&&video.readyState>=2){last=now;canvas.width=Math.min(640,video.videoWidth);canvas.height=Math.round(video.videoHeight*canvas.width/video.videoWidth);ctx.drawImage(video,0,0,canvas.width,canvas.height);try{const data=ctx.getImageData(0,0,canvas.width,canvas.height),result=jsQR(data.data,data.width,data.height,{inversionAttempts:'dontInvert'});if(result){stop();onCode(result.data);return;}}catch(e){stop();onError(e);return;}}frame=requestAnimationFrame(read);}frame=requestAnimationFrame(read);return stop;
+  function read(now){if(stopped)return;if(now-last>240&&video.readyState>=2&&video.videoWidth){last=now;const size=Math.min(video.videoWidth,video.videoHeight),side=Math.min(1000,size);canvas.width=canvas.height=side;ctx.drawImage(video,(video.videoWidth-size)/2,(video.videoHeight-size)/2,size,size,0,0,side,side);try{const data=ctx.getImageData(0,0,side,side),result=jsQR(data.data,side,side,{inversionAttempts:'attemptBoth'});if(result){stop();onCode(result.data);return;}}catch(e){stop();onError(e);return;}}frame=requestAnimationFrame(read);}frame=requestAnimationFrame(read);return stop;
  }
- return {ready,encode,decode,qr,peer,gather,scan};
+ function url(code,game){const base=location.protocol==='https:'&&location.hostname!=='localhost'?location.origin+location.pathname:'https://ferminogabriel.github.io/sequence/';return base+'?game='+encodeURIComponent(game)+'&nearby=1#'+encodeURIComponent(code);}
+ function id(){if(typeof crypto.randomUUID==='function')return crypto.randomUUID();const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const text=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return text.slice(0,8)+'-'+text.slice(8,12)+'-'+text.slice(12,16)+'-'+text.slice(16,20)+'-'+text.slice(20);}
+ return {ready,encode,decode,extract,qr,peer,gather,scan,prepare,url,id,preload:()=>Promise.all(['fflate','qrcode','jsqr'].map(load))};
 })();
-
 /* Instalação e atualizações do aplicativo, reutilizando a mesma página. */
 (() => {
  if (!('serviceWorker' in navigator) || !['http:','https:'].includes(location.protocol)) return;
@@ -1059,13 +1083,19 @@ createDelayReminder(()=>({state,online:!!multiplayer?.enabled,paused}));
 function startNearby(){
  const setup=$('setup'),startButton=setup.querySelector('button[type=submit]'),saveKey='night-nearby-'+GAME;
  let table=null,role=null,info=null,revision=-1,guest=null,pendingOffer=null,scanStop=null,scanGeneration=0,botTimer=null,botKey='',ended=false,busy=false,closed=false,wake=null;
+ let pairGeneration=0,preparing=false,delivering=null;
+ const answerKey=id=>'night-local-answer-'+GAME+'-'+id;
+ const replyChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('night-local-reply-'+GAME):null;
+ if(replyChannel)replyChannel.onmessage=event=>{if(event.data?.type==='answer'&&pendingOffer)acceptAnswer(event.data.code).catch(()=>{});if(event.data?.type==='received'&&delivering&&event.data.id===delivering.id&&event.data.nonce===delivering.nonce&&$('near-delivery'))$('near-delivery').textContent='Resposta recebida! Volte à sua sala para jogar.';};
+ window.addEventListener('storage',event=>{if(pendingOffer&&event.key===answerKey(pendingOffer.id))consumeAnswer();});
+ window.addEventListener('visibilitychange',()=>{if(!document.hidden)consumeAnswer();});
  const peers=new Map(),requests=new Map();let serial=0,lastChat=0;
- const bar=document.createElement('div');bar.className='online-actions';bar.innerHTML='<button type="button" class="secondary" id="near-create">Criar mesa próxima</button><button type="button" class="secondary" id="near-join">Entrar por convite</button><button type="button" class="quiet" id="near-invite" hidden>Convidar amigo</button>';
+ const bar=document.createElement('div');bar.className='online-actions';bar.innerHTML='<button type="button" class="secondary" id="near-create">Criar sala</button><button type="button" class="secondary" id="near-join">Entrar na sala</button><button type="button" class="quiet" id="near-invite" hidden>Convidar amigo</button>';
  const note=document.createElement('p');note.className='lineup';note.setAttribute('role','status');setup.prepend(note);setup.append(bar);
  const menuButton=document.createElement('button');menuButton.className='quiet';menuButton.textContent='Mesa próxima';document.querySelector('.topbar nav').prepend(menuButton);
  const panel=document.createElement('section');panel.id='room-chat';panel.setAttribute('aria-label','Chat da mesa próxima');panel.innerHTML='<div id="chat-messages" role="log" aria-live="polite"></div><form id="chat-form"><span id="chat-title">Mesa próxima</span><input id="chat-input" maxlength="300" aria-label="Mensagem para a mesa" placeholder="Fale com a mesa…" autocomplete="off"><button type="submit" class="primary">Enviar ↗</button></form><p id="chat-status" role="status"></p>';document.body.append(panel);
  const prompt=new Option('Escolha seu personagem…','');prompt.disabled=true;$('character').prepend(prompt);$('character').value='';$('character').disabled=true;startButton.disabled=true;toggle('continue',false);$('chat-input').disabled=true;$('chat-form').querySelector('button').disabled=true;
- setup.querySelector('h2').textContent='A família está por perto';note.textContent='Conectem todos ao mesmo Wi-Fi ou hotspot. Criem uma mesa e troquem os códigos de convite e resposta. Não precisa de internet.';
+ setup.querySelector('h2').textContent='A família está por perto';note.textContent='Sem internet: conectem os aparelhos ao mesmo Wi-Fi ou hotspot. Uma pessoa cria a sala e as outras tocam em Entrar na sala. No iPhone, permitam a câmera quando solicitado.';
  async function keepAwake(){try{if(role==='host'&&navigator.wakeLock&&!document.hidden){await wake?.release();wake=await navigator.wakeLock.request('screen');}}catch{}}
  function persist(){if(!table)return;try{localStorage.setItem(saveKey,JSON.stringify({v:1,game:GAME,seat:table.members.get('host').seat,state:table.state}));}catch{}}
  function scheduleBot(){
@@ -1127,52 +1157,81 @@ function startNearby(){
  function create(restore=false){
   if(role)return;role='host';table=new NearbyTable(E,GAME,Family.names);
   if(restore){try{const old=JSON.parse(localStorage.getItem(saveKey)||'null');if(old?.v===1&&old.game===GAME&&old.state){table.state=old.state;table.members.get('host').seat=old.seat;}}catch{}}
-  closeModal();keepAwake();broadcast();
+  closeModal();keepAwake();broadcast();invite();
  }
  function stopScan(){scanGeneration++;scanStop?.();scanStop=null;}
- $('modal').addEventListener('close',stopScan);
+ $('modal').addEventListener('close',()=>{if($('modal').open)return;stopScan();pairGeneration++;if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();});
  async function showPair(title,text,code,accept){
-  stopScan();showModal('<section class="near-pair"><h2>'+title+'</h2><p>'+text+'</p>'+(code?'<canvas id="near-qr" aria-label="QR Code de pareamento"></canvas><details><summary>Copiar código manualmente</summary><textarea id="near-out" readonly aria-label="Código para compartilhar"></textarea><button class="quiet" id="near-copy">Copiar código</button></details>':'')+(accept?'<label class="field">Código recebido<textarea id="near-in" placeholder="Cole o código NJ1…" aria-label="Código recebido"></textarea></label><div class="actions"><button class="secondary" id="near-scan">Ler QR Code</button><button class="primary" id="near-accept">Usar código</button></div><div id="near-camera"></div>':'')+'<p id="near-pair-status" role="status"></p><p class="muted">Mesmo Wi-Fi ou hotspot, inclusive sem internet. Redes de convidados podem bloquear a conexão entre aparelhos.</p></section>');
+  stopScan();showModal('<section class="near-pair"><h2>'+title+'</h2><p>'+text+'</p>'+(code?'<div id="near-output"><canvas id="near-qr" aria-label="QR Code de pareamento"></canvas><div class="actions"><button class="primary" id="near-share">Compartilhar link</button><button class="quiet" id="near-copy-link">Copiar link</button></div><details><summary>Usar código em vez de link</summary><textarea id="near-out" readonly aria-label="Código para compartilhar"></textarea><button type="button" class="quiet" id="near-copy">Copiar código</button></details></div>':'')+(accept?'<div class="actions"><button class="primary" id="near-scan">'+(code?'Ler resposta do amigo':'Abrir câmera do jogo')+'</button></div><details id="near-manual"><summary>Colar link ou código recebido</summary><label class="field">Convite ou resposta<textarea id="near-in" placeholder="Cole o link ou código completo" aria-label="Código recebido"></textarea></label><button class="secondary" id="near-accept">Conectar</button></details><div id="near-camera"></div><button class="quiet" id="near-stop-camera" hidden>Voltar ao convite</button>':'')+'<p id="near-pair-status" role="status"></p><details><summary>Como funciona sem internet?</summary><p>Os dois aparelhos precisam estar no mesmo Wi-Fi ou hotspot, sem necessidade de internet. Mostre o convite ao amigo; depois leia a resposta que aparece no aparelho dele. Você também pode compartilhar os dois links. AirDrop pode exigir desligar o Acesso Pessoal do iPhone: nesse caso, mantenha a conexão por QR ou use um roteador Wi-Fi.</p></details></section>');
   const status=$('near-pair-status');
-  if(code){$('near-out').value=code;$('near-copy').onclick=async()=>{try{await navigator.clipboard.writeText(code);status.textContent='Código copiado.';}catch{$('near-out').select();status.textContent='Segure o código selecionado e toque em Copiar.';}};try{await NearbyLink.qr($('near-qr'),code);}catch(e){status.textContent=e.message;}}
-  if(role==='host'&&pendingOffer&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar este convite';cancel.onclick=()=>{pendingOffer?.link.close();closeModal();};status.after(cancel);}
+  if(code){
+   const link=NearbyLink.url(code,GAME);$('near-out').value=code;
+   const copy=async(value,control)=>{try{await navigator.clipboard.writeText(value);status.textContent='Copiado. Envie ao outro aparelho.';}catch{control.value=value;control.closest('details')?.setAttribute('open','');control.select();status.textContent='Toque e segure o texto selecionado para copiar.';}};
+   $('near-copy').onclick=()=>copy(code,$('near-out'));$('near-copy-link').onclick=()=>copy(link,$('near-out'));
+   $('near-share').onclick=async()=>{if(!navigator.share){await copy(link,$('near-out'));return;}try{await navigator.share({title:'Noite de Jogos · conexão offline',url:link});status.textContent='Link compartilhado. Abra-o no outro aparelho.';}catch(e){if(e.name!=='AbortError')status.textContent='Não foi possível compartilhar. Use Copiar link ou o QR Code.';}};
+   try{await NearbyLink.qr($('near-qr'),code);}catch(e){status.textContent=e.message+' Você ainda pode usar Compartilhar link.';}
+  }
+  if(role==='host'&&pendingOffer&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar convite';cancel.onclick=()=>{pendingOffer?.link.close();closeModal();};status.after(cancel);}
+  if(!role&&guest&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar conexão';cancel.onclick=()=>{guest?.close();closeModal();};status.after(cancel);}
   if(!accept)return;
-  const submit=async value=>{stopScan();const button=$('near-accept');if(!button)return;button.disabled=true;status.textContent='Conectando os aparelhos…';try{await accept(value);}catch(e){status.textContent=e.message;}finally{if(button.isConnected)button.disabled=false;}};
+  const submit=async value=>{stopScan();const button=$('near-accept');if(!button)return;button.disabled=true;status.textContent='Conectando…';try{await accept(value);}catch(e){status.textContent=e.message;}finally{if(button.isConnected)button.disabled=false;}};
   $('near-accept').onclick=()=>submit($('near-in').value);
-  $('near-scan').onclick=async()=>{stopScan();const gen=scanGeneration;status.textContent='Aponte a câmera para o QR Code do outro aparelho.';try{const stop=await NearbyLink.scan($('near-camera'),submit,e=>status.textContent=e.message);if(gen!==scanGeneration)stop();else scanStop=stop;}catch(e){status.textContent='Câmera indisponível. Cole o código manualmente. '+e.message;}};
+  $('near-stop-camera').onclick=()=>{stopScan();$('near-stop-camera').hidden=true;if($('near-output'))$('near-output').hidden=false;$('near-manual').hidden=false;$('near-scan').hidden=false;status.textContent='Leia com a câmera do jogo ou cole o link recebido.';};
+  $('near-scan').onclick=async()=>{stopScan();const gen=scanGeneration;status.textContent='Aponte para o QR do outro aparelho e enquadre o quadrado inteiro.';if($('near-output'))$('near-output').hidden=true;$('near-manual').hidden=true;$('near-scan').hidden=true;$('near-stop-camera').hidden=false;
+   try{const stop=await NearbyLink.scan($('near-camera'),value=>{if(gen===scanGeneration)submit(value);},e=>{status.textContent=e.message;});if(gen!==scanGeneration)stop();else scanStop=stop;}
+   catch(e){$('near-stop-camera').onclick();status.textContent=e.name==='NotAllowedError'?'O Safari não recebeu permissão para a câmera. Permita a câmera deste site e tente novamente, ou use Compartilhar link.':'Não conseguimos abrir a câmera. Use Compartilhar link ou cole o código. '+e.message;}
+  };
+ }
+ function preparingPair(text){stopScan();showModal('<section class="near-pair"><h2>'+text+'</h2><p id="near-pair-status" role="status">Preparando a conexão local… No iPhone, autorize a câmera se o Safari pedir. Nenhuma imagem é enviada.</p><div class="near-preparing" aria-label="Preparando conexão"></div><button type="button" class="quiet" id="near-cancel-preparation">Cancelar</button></section>');$('near-cancel-preparation').onclick=()=>{pairGeneration++;pendingOffer?.link.close();closeModal();};}
+ function pairingError(error,retry){const box=$('near-pair-status');if(!box){toast(error.message);return;}box.textContent=error.message;const spinner=document.querySelector('.near-preparing');spinner?.remove();let button=$('near-retry');if(!button){button=document.createElement('button');button.type='button';button.className='primary';button.id='near-retry';button.textContent='Tentar novamente';box.after(button);}button.onclick=retry;}
+ async function acceptAnswer(text){const offer=pendingOffer;if(!offer)throw Error('Abra Convidar amigo na sala que você criou.');const answer=await NearbyLink.decode(text);if(answer.kind!=='answer'||answer.game!==GAME||answer.id!==offer.id||answer.nonce!==offer.nonce)throw Error('Essa resposta pertence a outro convite. Leia a resposta do convite mostrado aqui.');if(!offer.accepted){if(!offer.accepting)offer.accepting=offer.link.pc.setRemoteDescription(answer.sdp).then(()=>{offer.accepted=true;}).catch(e=>{offer.accepting=null;throw e;});await offer.accepting;}
+  if($('near-pair-status'))$('near-pair-status').textContent='Resposta recebida. Aguardando os aparelhos se conectarem…';
+  try{localStorage.removeItem(answerKey(answer.id));replyChannel?.postMessage({type:'received',id:answer.id,nonce:answer.nonce});}catch{}
+ }
+ async function consumeAnswer(){if(!pendingOffer)return;try{const raw=localStorage.getItem(answerKey(pendingOffer.id));if(!raw)return;const data=JSON.parse(raw);if(Date.now()-data.at>120000)return;await acceptAnswer(data.code);}catch(e){if($('near-pair-status'))$('near-pair-status').textContent=e.message;}}
+ async function deliverAnswer(code,pair){
+  delivering=pair;stopScan();showModal('<h2>Resposta pronta</h2><p id="near-delivery" role="status">Volte à aba ou ao aplicativo onde você criou a sala. A resposta será aplicada automaticamente quando possível.</p><button class="primary" id="near-copy-answer">Copiar resposta</button><p class="muted">Se não conectar, volte à tela do seu convite, abra Colar link ou código recebido e cole a resposta.</p>');
+  $('near-copy-answer').onclick=async()=>{try{await navigator.clipboard.writeText(code);$('near-delivery').textContent='Resposta copiada. Volte à sua sala e cole no convite.';}catch{$('near-delivery').textContent='Não foi possível copiar. Volte ao aparelho do amigo e leia a resposta pela câmera do jogo.';}};
+  try{localStorage.setItem(answerKey(pair.id),JSON.stringify({code,at:Date.now()}));replyChannel?.postMessage({type:'answer',code});}catch{}
  }
  async function invite(){
+  if(preparing)return;let release=()=>{};
   try{
-   if(role!=='host')throw Error('Crie a mesa primeiro.');if(peers.size>=3&&!pendingOffer)throw Error('A mesa já tem três convidados.');
+   if(role!=='host')throw Error('Crie a sala primeiro.');if(peers.size>=3&&!pendingOffer)throw Error('A sala já tem três convidados.');
    if(!pendingOffer){
-    const id=crypto.randomUUID(),nonce=crypto.randomUUID();
+    preparing=true;preparingPair('Preparando seu convite');const generation=++pairGeneration;
+    await NearbyLink.ready();release=await NearbyLink.prepare();if(generation!==pairGeneration)return;
+    const id=NearbyLink.id(),nonce=NearbyLink.id();
     const link=NearbyLink.peer((m,l)=>onHostMessage(id,m,l),(status,l)=>{
-     if(status==='open'){if(closed){l.close();return;}try{table.add(id);}catch{l.close();return;}pendingOffer=null;closeModal();broadcast();toast('Amigo conectado. Escolha um personagem livre.');}
+     if(status==='open'){if(closed){l.close();return;}try{table.add(id);}catch{l.close();return;}pendingOffer=null;closeModal();broadcast();toast('Conectou! Escolham os personagens para começar.');}
      else if(status==='closed'){peers.delete(id);if(pendingOffer?.id===id)pendingOffer=null;if(table?.members.has(id)){table.remove(id);broadcast();toast('Um amigo desconectou. Um bot assumiu o lugar.');}}
     });peers.set(id,link);link.attach(link.pc.createDataChannel('noite-de-jogos',{ordered:true}));
-    pendingOffer={id,nonce,link,code:null};note.textContent='Preparando convite local…';const sdp=await NearbyLink.gather(link,await link.pc.createOffer());
-    if(link.closed)throw Error('Convite cancelado.');pendingOffer.code=await NearbyLink.encode({v:1,game:GAME,kind:'offer',id,nonce,sdp});
+    pendingOffer={id,nonce,link,code:null};const sdp=await NearbyLink.gather(link,await link.pc.createOffer());
+    if(link.closed||generation!==pairGeneration)throw Error('Convite cancelado.');pendingOffer.code=await NearbyLink.encode({v:1,game:GAME,kind:'offer',id,nonce,sdp});
    }
-   const offer=pendingOffer;if(!offer.code)return;
-   await showPair('Convide um amigo','1. Seu amigo lê este convite. 2. Ele mostra a resposta. 3. Leia a resposta aqui para concluir.',offer.code,async text=>{
-    const answer=await NearbyLink.decode(text);if(answer.kind!=='answer'||answer.game!==GAME||answer.id!==offer.id||answer.nonce!==offer.nonce)throw Error('Essa resposta pertence a outro convite. Use o convite desta tela.');
-    await offer.link.pc.setRemoteDescription(answer.sdp);$('near-pair-status').textContent='Resposta aceita. Aguardando conexão local. Se não conectar, confira se a rede permite comunicação entre aparelhos.';
-   });
-  }catch(e){if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();toast(e.message);}
+   release();release=()=>{};const offer=pendingOffer;if(!offer?.code)return;
+   await showPair('1 · Mostre este convite','No outro aparelho, toque em Entrar na sala. A câmera do jogo abre para ler este QR. Depois, leia a resposta do amigo.',offer.code,acceptAnswer);consumeAnswer();
+  }catch(e){if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();note.textContent=e.message;pairingError(e,invite);}
+  finally{release();preparing=false;}
  }
  async function joinCode(text){
-  if(role||guest)throw Error('Você já tem um pareamento em andamento. Recarregue a página para aceitar outro convite.');
-  const offer=await NearbyLink.decode(text);if(offer.kind!=='offer'||offer.game!==GAME)throw Error('Abra o mesmo jogo do convite e leia o QR Code de convite.');
-  const link=NearbyLink.peer(onGuestMessage,status=>{
-   if(status==='open'){role='guest';closeModal();toast('Conectado à mesa próxima.');}
-   if(status==='closed'){if(guest===link)guest=null;for(const request of requests.values()){clearTimeout(request.timeout);request.reject(Error('Conexão local interrompida.'));}requests.clear();startButton.disabled=true;$('character').disabled=true;note.textContent='A mesa desconectou. Peça um novo convite e recarregue esta página para parear novamente.';if(state){busy=true;render();}toast('Conexão local interrompida. Peça um novo convite.');}
-  });guest=link;
-  try{await link.pc.setRemoteDescription(offer.sdp);const sdp=await NearbyLink.gather(link,await link.pc.createAnswer()),code=await NearbyLink.encode({...offer,kind:'answer',sdp});
-   await showPair('Mostre sua resposta','Agora quem criou a mesa deve ler este QR Code no próprio aparelho. Aguarde a conexão terminar.',code,null);
-  }catch(e){link.close();throw e;}
+  if(role||guest)throw Error('Você já está conectando. Cancele o convite atual antes de tentar outro.');
+  const offer=await NearbyLink.decode(text);if(offer.kind!=='offer'||offer.game!==GAME)throw Error('Leia o convite da sala, não o QR de resposta. Os aparelhos precisam abrir o mesmo jogo.');
+  preparingPair('Preparando sua resposta');const generation=++pairGeneration;const release=await NearbyLink.prepare();let link;
+  try{
+   if(generation!==pairGeneration)return;
+   link=NearbyLink.peer(onGuestMessage,status=>{
+    if(status==='open'){role='guest';closeModal();toast('Conectado! Escolha seu personagem.');}
+    if(status==='closed'){if(guest===link)guest=null;for(const request of requests.values()){clearTimeout(request.timeout);request.reject(Error('Conexão local interrompida.'));}requests.clear();startButton.disabled=true;$('character').disabled=true;note.textContent='A sala desconectou. Peça um novo convite para entrar novamente.';if(state){busy=true;render();}}
+   });guest=link;
+   await link.pc.setRemoteDescription(offer.sdp);const sdp=await NearbyLink.gather(link,await link.pc.createAnswer());
+   if(link.closed||generation!==pairGeneration)throw Error('Convite cancelado.');const code=await NearbyLink.encode({...offer,kind:'answer',sdp});release();
+   await showPair('2 · Devolva a resposta','No aparelho que criou a sala, toque em Ler resposta do amigo e aponte a câmera do jogo para este QR. A partida conecta automaticamente.',code,null);
+  }catch(e){link?.close();pairingError(e,()=>joinCode(text).catch(e=>pairingError(e,join)));}
+  finally{release();}
  }
- function join(){showPair('Entrar na mesa próxima','Peça para quem criou a mesa tocar em Convidar amigo. Leia o convite ou cole o código abaixo.',null,joinCode);}
- function shutdown(){if(closed)return;closed=true;stopScan();clearTimeout(botTimer);persist();for(const link of peers.values()){try{link.send({type:'closed'});}catch{}link.close();}guest?.close();wake?.release().catch(()=>{});for(const request of requests.values()){clearTimeout(request.timeout);request.resolve(false);}requests.clear();}
+ async function join(){await showPair('Entrar na sala','Aponte a câmera do jogo para o convite mostrado no aparelho do anfitrião.',null,joinCode);$('near-scan')?.click();}
+ function shutdown(){if(closed)return;closed=true;pairGeneration++;replyChannel?.close();stopScan();clearTimeout(botTimer);persist();for(const link of peers.values()){try{link.send({type:'closed'});}catch{}link.close();}guest?.close();wake?.release().catch(()=>{});for(const request of requests.values()){clearTimeout(request.timeout);request.resolve(false);}requests.clear();}
  function menu(){showModal('<h2>Mesa próxima</h2><p>'+ (role==='host'?'Mantenha este aparelho aberto e desbloqueado. Os amigos conectam diretamente a ele.':'A mesa continua enquanto este menu está aberto.')+'</p><div class="actions"><button class="primary" id="near-resume">Voltar</button>'+(role==='host'?'<button class="secondary" id="near-add">Convidar amigo</button>':'')+'<button class="quiet" id="near-exit">Sair da mesa</button></div>');$('near-resume').onclick=closeModal;if($('near-add'))$('near-add').onclick=invite;$('near-exit').onclick=()=>{shutdown();location.assign(location.pathname);};}
  multiplayer={enabled:true,action,decorateLobby,get pending(){return busy||closed;},start:()=>action('start',{partner:$('companion').value,difficulty:new FormData(setup).get('difficulty')}),menu,result:()=>{
   if(GAME==='phase10'){phaseResult(info);return;}
@@ -1185,7 +1244,8 @@ function startNearby(){
  $('chat-form').onsubmit=async e=>{e.preventDefault();const input=$('chat-input'),text=input.value.trim();if(text&&await action('chat',{text}))if(input.value.trim()===text)input.value='';};
  $('brand').onclick=e=>{e.preventDefault();if(role)menu();else location.assign(location.pathname);};
  window.addEventListener('pagehide',shutdown);document.addEventListener('visibilitychange',()=>{if(!document.hidden){keepAwake();scheduleBot();if(state)render();}else stopScan();});
- const code=location.hash.slice(1);if(code.startsWith('NJ1.')){history.replaceState(null,'',location.pathname+location.search);joinCode(code).catch(e=>toast(e.message));}
+ const raw=location.hash.slice(1);if(raw){history.replaceState(null,'',location.pathname+location.search);let code;try{code=NearbyLink.extract(decodeURIComponent(raw));}catch{}if(code)NearbyLink.decode(code).then(pair=>{if(pair.game!==GAME)throw Error('Abra o mesmo jogo do convite.');if(pair.kind==='answer')return deliverAnswer(code,pair);showModal('<h2>Convite recebido</h2><p>Entre na sala pelo mesmo Wi-Fi ou hotspot, mesmo sem internet. No iPhone, permita a câmera quando solicitado.</p><button class="primary" id="near-open-link">Entrar na sala</button>');$('near-open-link').onclick=()=>joinCode(code).catch(e=>pairingError(e,join));}).catch(e=>toast(e.message));}
+ NearbyLink.preload().catch(()=>{});
  updateLineup();
 }
 
@@ -1742,13 +1802,19 @@ createDelayReminder(()=>({state,online:!!multiplayer?.enabled,paused}));
 function startNearby(){
  const setup=$('setup'),startButton=setup.querySelector('button[type=submit]'),saveKey='night-nearby-'+GAME;
  let table=null,role=null,info=null,revision=-1,guest=null,pendingOffer=null,scanStop=null,scanGeneration=0,botTimer=null,botKey='',ended=false,busy=false,closed=false,wake=null;
+ let pairGeneration=0,preparing=false,delivering=null;
+ const answerKey=id=>'night-local-answer-'+GAME+'-'+id;
+ const replyChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('night-local-reply-'+GAME):null;
+ if(replyChannel)replyChannel.onmessage=event=>{if(event.data?.type==='answer'&&pendingOffer)acceptAnswer(event.data.code).catch(()=>{});if(event.data?.type==='received'&&delivering&&event.data.id===delivering.id&&event.data.nonce===delivering.nonce&&$('near-delivery'))$('near-delivery').textContent='Resposta recebida! Volte à sua sala para jogar.';};
+ window.addEventListener('storage',event=>{if(pendingOffer&&event.key===answerKey(pendingOffer.id))consumeAnswer();});
+ window.addEventListener('visibilitychange',()=>{if(!document.hidden)consumeAnswer();});
  const peers=new Map(),requests=new Map();let serial=0,lastChat=0;
- const bar=document.createElement('div');bar.className='online-actions';bar.innerHTML='<button type="button" class="secondary" id="near-create">Criar mesa próxima</button><button type="button" class="secondary" id="near-join">Entrar por convite</button><button type="button" class="quiet" id="near-invite" hidden>Convidar amigo</button>';
+ const bar=document.createElement('div');bar.className='online-actions';bar.innerHTML='<button type="button" class="secondary" id="near-create">Criar sala</button><button type="button" class="secondary" id="near-join">Entrar na sala</button><button type="button" class="quiet" id="near-invite" hidden>Convidar amigo</button>';
  const note=document.createElement('p');note.className='lineup';note.setAttribute('role','status');setup.prepend(note);setup.append(bar);
  const menuButton=document.createElement('button');menuButton.className='quiet';menuButton.textContent='Mesa próxima';document.querySelector('.topbar nav').prepend(menuButton);
  const panel=document.createElement('section');panel.id='room-chat';panel.setAttribute('aria-label','Chat da mesa próxima');panel.innerHTML='<div id="chat-messages" role="log" aria-live="polite"></div><form id="chat-form"><span id="chat-title">Mesa próxima</span><input id="chat-input" maxlength="300" aria-label="Mensagem para a mesa" placeholder="Fale com a mesa…" autocomplete="off"><button type="submit" class="primary">Enviar ↗</button></form><p id="chat-status" role="status"></p>';document.body.append(panel);
  const prompt=new Option('Escolha seu personagem…','');prompt.disabled=true;$('character').prepend(prompt);$('character').value='';$('character').disabled=true;startButton.disabled=true;toggle('continue',false);$('chat-input').disabled=true;$('chat-form').querySelector('button').disabled=true;
- setup.querySelector('h2').textContent='A família está por perto';note.textContent='Conectem todos ao mesmo Wi-Fi ou hotspot. Criem uma mesa e troquem os códigos de convite e resposta. Não precisa de internet.';
+ setup.querySelector('h2').textContent='A família está por perto';note.textContent='Sem internet: conectem os aparelhos ao mesmo Wi-Fi ou hotspot. Uma pessoa cria a sala e as outras tocam em Entrar na sala. No iPhone, permitam a câmera quando solicitado.';
  async function keepAwake(){try{if(role==='host'&&navigator.wakeLock&&!document.hidden){await wake?.release();wake=await navigator.wakeLock.request('screen');}}catch{}}
  function persist(){if(!table)return;try{localStorage.setItem(saveKey,JSON.stringify({v:1,game:GAME,seat:table.members.get('host').seat,state:table.state}));}catch{}}
  function scheduleBot(){
@@ -1810,52 +1876,81 @@ function startNearby(){
  function create(restore=false){
   if(role)return;role='host';table=new NearbyTable(E,GAME,Family.names);
   if(restore){try{const old=JSON.parse(localStorage.getItem(saveKey)||'null');if(old?.v===1&&old.game===GAME&&old.state){table.state=old.state;table.members.get('host').seat=old.seat;}}catch{}}
-  closeModal();keepAwake();broadcast();
+  closeModal();keepAwake();broadcast();invite();
  }
  function stopScan(){scanGeneration++;scanStop?.();scanStop=null;}
- $('modal').addEventListener('close',stopScan);
+ $('modal').addEventListener('close',()=>{if($('modal').open)return;stopScan();pairGeneration++;if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();});
  async function showPair(title,text,code,accept){
-  stopScan();showModal('<section class="near-pair"><h2>'+title+'</h2><p>'+text+'</p>'+(code?'<canvas id="near-qr" aria-label="QR Code de pareamento"></canvas><details><summary>Copiar código manualmente</summary><textarea id="near-out" readonly aria-label="Código para compartilhar"></textarea><button class="quiet" id="near-copy">Copiar código</button></details>':'')+(accept?'<label class="field">Código recebido<textarea id="near-in" placeholder="Cole o código NJ1…" aria-label="Código recebido"></textarea></label><div class="actions"><button class="secondary" id="near-scan">Ler QR Code</button><button class="primary" id="near-accept">Usar código</button></div><div id="near-camera"></div>':'')+'<p id="near-pair-status" role="status"></p><p class="muted">Mesmo Wi-Fi ou hotspot, inclusive sem internet. Redes de convidados podem bloquear a conexão entre aparelhos.</p></section>');
+  stopScan();showModal('<section class="near-pair"><h2>'+title+'</h2><p>'+text+'</p>'+(code?'<div id="near-output"><canvas id="near-qr" aria-label="QR Code de pareamento"></canvas><div class="actions"><button class="primary" id="near-share">Compartilhar link</button><button class="quiet" id="near-copy-link">Copiar link</button></div><details><summary>Usar código em vez de link</summary><textarea id="near-out" readonly aria-label="Código para compartilhar"></textarea><button type="button" class="quiet" id="near-copy">Copiar código</button></details></div>':'')+(accept?'<div class="actions"><button class="primary" id="near-scan">'+(code?'Ler resposta do amigo':'Abrir câmera do jogo')+'</button></div><details id="near-manual"><summary>Colar link ou código recebido</summary><label class="field">Convite ou resposta<textarea id="near-in" placeholder="Cole o link ou código completo" aria-label="Código recebido"></textarea></label><button class="secondary" id="near-accept">Conectar</button></details><div id="near-camera"></div><button class="quiet" id="near-stop-camera" hidden>Voltar ao convite</button>':'')+'<p id="near-pair-status" role="status"></p><details><summary>Como funciona sem internet?</summary><p>Os dois aparelhos precisam estar no mesmo Wi-Fi ou hotspot, sem necessidade de internet. Mostre o convite ao amigo; depois leia a resposta que aparece no aparelho dele. Você também pode compartilhar os dois links. AirDrop pode exigir desligar o Acesso Pessoal do iPhone: nesse caso, mantenha a conexão por QR ou use um roteador Wi-Fi.</p></details></section>');
   const status=$('near-pair-status');
-  if(code){$('near-out').value=code;$('near-copy').onclick=async()=>{try{await navigator.clipboard.writeText(code);status.textContent='Código copiado.';}catch{$('near-out').select();status.textContent='Segure o código selecionado e toque em Copiar.';}};try{await NearbyLink.qr($('near-qr'),code);}catch(e){status.textContent=e.message;}}
-  if(role==='host'&&pendingOffer&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar este convite';cancel.onclick=()=>{pendingOffer?.link.close();closeModal();};status.after(cancel);}
+  if(code){
+   const link=NearbyLink.url(code,GAME);$('near-out').value=code;
+   const copy=async(value,control)=>{try{await navigator.clipboard.writeText(value);status.textContent='Copiado. Envie ao outro aparelho.';}catch{control.value=value;control.closest('details')?.setAttribute('open','');control.select();status.textContent='Toque e segure o texto selecionado para copiar.';}};
+   $('near-copy').onclick=()=>copy(code,$('near-out'));$('near-copy-link').onclick=()=>copy(link,$('near-out'));
+   $('near-share').onclick=async()=>{if(!navigator.share){await copy(link,$('near-out'));return;}try{await navigator.share({title:'Noite de Jogos · conexão offline',url:link});status.textContent='Link compartilhado. Abra-o no outro aparelho.';}catch(e){if(e.name!=='AbortError')status.textContent='Não foi possível compartilhar. Use Copiar link ou o QR Code.';}};
+   try{await NearbyLink.qr($('near-qr'),code);}catch(e){status.textContent=e.message+' Você ainda pode usar Compartilhar link.';}
+  }
+  if(role==='host'&&pendingOffer&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar convite';cancel.onclick=()=>{pendingOffer?.link.close();closeModal();};status.after(cancel);}
+  if(!role&&guest&&code){const cancel=document.createElement('button');cancel.type='button';cancel.className='quiet';cancel.textContent='Cancelar conexão';cancel.onclick=()=>{guest?.close();closeModal();};status.after(cancel);}
   if(!accept)return;
-  const submit=async value=>{stopScan();const button=$('near-accept');if(!button)return;button.disabled=true;status.textContent='Conectando os aparelhos…';try{await accept(value);}catch(e){status.textContent=e.message;}finally{if(button.isConnected)button.disabled=false;}};
+  const submit=async value=>{stopScan();const button=$('near-accept');if(!button)return;button.disabled=true;status.textContent='Conectando…';try{await accept(value);}catch(e){status.textContent=e.message;}finally{if(button.isConnected)button.disabled=false;}};
   $('near-accept').onclick=()=>submit($('near-in').value);
-  $('near-scan').onclick=async()=>{stopScan();const gen=scanGeneration;status.textContent='Aponte a câmera para o QR Code do outro aparelho.';try{const stop=await NearbyLink.scan($('near-camera'),submit,e=>status.textContent=e.message);if(gen!==scanGeneration)stop();else scanStop=stop;}catch(e){status.textContent='Câmera indisponível. Cole o código manualmente. '+e.message;}};
+  $('near-stop-camera').onclick=()=>{stopScan();$('near-stop-camera').hidden=true;if($('near-output'))$('near-output').hidden=false;$('near-manual').hidden=false;$('near-scan').hidden=false;status.textContent='Leia com a câmera do jogo ou cole o link recebido.';};
+  $('near-scan').onclick=async()=>{stopScan();const gen=scanGeneration;status.textContent='Aponte para o QR do outro aparelho e enquadre o quadrado inteiro.';if($('near-output'))$('near-output').hidden=true;$('near-manual').hidden=true;$('near-scan').hidden=true;$('near-stop-camera').hidden=false;
+   try{const stop=await NearbyLink.scan($('near-camera'),value=>{if(gen===scanGeneration)submit(value);},e=>{status.textContent=e.message;});if(gen!==scanGeneration)stop();else scanStop=stop;}
+   catch(e){$('near-stop-camera').onclick();status.textContent=e.name==='NotAllowedError'?'O Safari não recebeu permissão para a câmera. Permita a câmera deste site e tente novamente, ou use Compartilhar link.':'Não conseguimos abrir a câmera. Use Compartilhar link ou cole o código. '+e.message;}
+  };
+ }
+ function preparingPair(text){stopScan();showModal('<section class="near-pair"><h2>'+text+'</h2><p id="near-pair-status" role="status">Preparando a conexão local… No iPhone, autorize a câmera se o Safari pedir. Nenhuma imagem é enviada.</p><div class="near-preparing" aria-label="Preparando conexão"></div><button type="button" class="quiet" id="near-cancel-preparation">Cancelar</button></section>');$('near-cancel-preparation').onclick=()=>{pairGeneration++;pendingOffer?.link.close();closeModal();};}
+ function pairingError(error,retry){const box=$('near-pair-status');if(!box){toast(error.message);return;}box.textContent=error.message;const spinner=document.querySelector('.near-preparing');spinner?.remove();let button=$('near-retry');if(!button){button=document.createElement('button');button.type='button';button.className='primary';button.id='near-retry';button.textContent='Tentar novamente';box.after(button);}button.onclick=retry;}
+ async function acceptAnswer(text){const offer=pendingOffer;if(!offer)throw Error('Abra Convidar amigo na sala que você criou.');const answer=await NearbyLink.decode(text);if(answer.kind!=='answer'||answer.game!==GAME||answer.id!==offer.id||answer.nonce!==offer.nonce)throw Error('Essa resposta pertence a outro convite. Leia a resposta do convite mostrado aqui.');if(!offer.accepted){if(!offer.accepting)offer.accepting=offer.link.pc.setRemoteDescription(answer.sdp).then(()=>{offer.accepted=true;}).catch(e=>{offer.accepting=null;throw e;});await offer.accepting;}
+  if($('near-pair-status'))$('near-pair-status').textContent='Resposta recebida. Aguardando os aparelhos se conectarem…';
+  try{localStorage.removeItem(answerKey(answer.id));replyChannel?.postMessage({type:'received',id:answer.id,nonce:answer.nonce});}catch{}
+ }
+ async function consumeAnswer(){if(!pendingOffer)return;try{const raw=localStorage.getItem(answerKey(pendingOffer.id));if(!raw)return;const data=JSON.parse(raw);if(Date.now()-data.at>120000)return;await acceptAnswer(data.code);}catch(e){if($('near-pair-status'))$('near-pair-status').textContent=e.message;}}
+ async function deliverAnswer(code,pair){
+  delivering=pair;stopScan();showModal('<h2>Resposta pronta</h2><p id="near-delivery" role="status">Volte à aba ou ao aplicativo onde você criou a sala. A resposta será aplicada automaticamente quando possível.</p><button class="primary" id="near-copy-answer">Copiar resposta</button><p class="muted">Se não conectar, volte à tela do seu convite, abra Colar link ou código recebido e cole a resposta.</p>');
+  $('near-copy-answer').onclick=async()=>{try{await navigator.clipboard.writeText(code);$('near-delivery').textContent='Resposta copiada. Volte à sua sala e cole no convite.';}catch{$('near-delivery').textContent='Não foi possível copiar. Volte ao aparelho do amigo e leia a resposta pela câmera do jogo.';}};
+  try{localStorage.setItem(answerKey(pair.id),JSON.stringify({code,at:Date.now()}));replyChannel?.postMessage({type:'answer',code});}catch{}
  }
  async function invite(){
+  if(preparing)return;let release=()=>{};
   try{
-   if(role!=='host')throw Error('Crie a mesa primeiro.');if(peers.size>=3&&!pendingOffer)throw Error('A mesa já tem três convidados.');
+   if(role!=='host')throw Error('Crie a sala primeiro.');if(peers.size>=3&&!pendingOffer)throw Error('A sala já tem três convidados.');
    if(!pendingOffer){
-    const id=crypto.randomUUID(),nonce=crypto.randomUUID();
+    preparing=true;preparingPair('Preparando seu convite');const generation=++pairGeneration;
+    await NearbyLink.ready();release=await NearbyLink.prepare();if(generation!==pairGeneration)return;
+    const id=NearbyLink.id(),nonce=NearbyLink.id();
     const link=NearbyLink.peer((m,l)=>onHostMessage(id,m,l),(status,l)=>{
-     if(status==='open'){if(closed){l.close();return;}try{table.add(id);}catch{l.close();return;}pendingOffer=null;closeModal();broadcast();toast('Amigo conectado. Escolha um personagem livre.');}
+     if(status==='open'){if(closed){l.close();return;}try{table.add(id);}catch{l.close();return;}pendingOffer=null;closeModal();broadcast();toast('Conectou! Escolham os personagens para começar.');}
      else if(status==='closed'){peers.delete(id);if(pendingOffer?.id===id)pendingOffer=null;if(table?.members.has(id)){table.remove(id);broadcast();toast('Um amigo desconectou. Um bot assumiu o lugar.');}}
     });peers.set(id,link);link.attach(link.pc.createDataChannel('noite-de-jogos',{ordered:true}));
-    pendingOffer={id,nonce,link,code:null};note.textContent='Preparando convite local…';const sdp=await NearbyLink.gather(link,await link.pc.createOffer());
-    if(link.closed)throw Error('Convite cancelado.');pendingOffer.code=await NearbyLink.encode({v:1,game:GAME,kind:'offer',id,nonce,sdp});
+    pendingOffer={id,nonce,link,code:null};const sdp=await NearbyLink.gather(link,await link.pc.createOffer());
+    if(link.closed||generation!==pairGeneration)throw Error('Convite cancelado.');pendingOffer.code=await NearbyLink.encode({v:1,game:GAME,kind:'offer',id,nonce,sdp});
    }
-   const offer=pendingOffer;if(!offer.code)return;
-   await showPair('Convide um amigo','1. Seu amigo lê este convite. 2. Ele mostra a resposta. 3. Leia a resposta aqui para concluir.',offer.code,async text=>{
-    const answer=await NearbyLink.decode(text);if(answer.kind!=='answer'||answer.game!==GAME||answer.id!==offer.id||answer.nonce!==offer.nonce)throw Error('Essa resposta pertence a outro convite. Use o convite desta tela.');
-    await offer.link.pc.setRemoteDescription(answer.sdp);$('near-pair-status').textContent='Resposta aceita. Aguardando conexão local. Se não conectar, confira se a rede permite comunicação entre aparelhos.';
-   });
-  }catch(e){if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();toast(e.message);}
+   release();release=()=>{};const offer=pendingOffer;if(!offer?.code)return;
+   await showPair('1 · Mostre este convite','No outro aparelho, toque em Entrar na sala. A câmera do jogo abre para ler este QR. Depois, leia a resposta do amigo.',offer.code,acceptAnswer);consumeAnswer();
+  }catch(e){if(pendingOffer&&!pendingOffer.code)pendingOffer.link.close();note.textContent=e.message;pairingError(e,invite);}
+  finally{release();preparing=false;}
  }
  async function joinCode(text){
-  if(role||guest)throw Error('Você já tem um pareamento em andamento. Recarregue a página para aceitar outro convite.');
-  const offer=await NearbyLink.decode(text);if(offer.kind!=='offer'||offer.game!==GAME)throw Error('Abra o mesmo jogo do convite e leia o QR Code de convite.');
-  const link=NearbyLink.peer(onGuestMessage,status=>{
-   if(status==='open'){role='guest';closeModal();toast('Conectado à mesa próxima.');}
-   if(status==='closed'){if(guest===link)guest=null;for(const request of requests.values()){clearTimeout(request.timeout);request.reject(Error('Conexão local interrompida.'));}requests.clear();startButton.disabled=true;$('character').disabled=true;note.textContent='A mesa desconectou. Peça um novo convite e recarregue esta página para parear novamente.';if(state){busy=true;render();}toast('Conexão local interrompida. Peça um novo convite.');}
-  });guest=link;
-  try{await link.pc.setRemoteDescription(offer.sdp);const sdp=await NearbyLink.gather(link,await link.pc.createAnswer()),code=await NearbyLink.encode({...offer,kind:'answer',sdp});
-   await showPair('Mostre sua resposta','Agora quem criou a mesa deve ler este QR Code no próprio aparelho. Aguarde a conexão terminar.',code,null);
-  }catch(e){link.close();throw e;}
+  if(role||guest)throw Error('Você já está conectando. Cancele o convite atual antes de tentar outro.');
+  const offer=await NearbyLink.decode(text);if(offer.kind!=='offer'||offer.game!==GAME)throw Error('Leia o convite da sala, não o QR de resposta. Os aparelhos precisam abrir o mesmo jogo.');
+  preparingPair('Preparando sua resposta');const generation=++pairGeneration;const release=await NearbyLink.prepare();let link;
+  try{
+   if(generation!==pairGeneration)return;
+   link=NearbyLink.peer(onGuestMessage,status=>{
+    if(status==='open'){role='guest';closeModal();toast('Conectado! Escolha seu personagem.');}
+    if(status==='closed'){if(guest===link)guest=null;for(const request of requests.values()){clearTimeout(request.timeout);request.reject(Error('Conexão local interrompida.'));}requests.clear();startButton.disabled=true;$('character').disabled=true;note.textContent='A sala desconectou. Peça um novo convite para entrar novamente.';if(state){busy=true;render();}}
+   });guest=link;
+   await link.pc.setRemoteDescription(offer.sdp);const sdp=await NearbyLink.gather(link,await link.pc.createAnswer());
+   if(link.closed||generation!==pairGeneration)throw Error('Convite cancelado.');const code=await NearbyLink.encode({...offer,kind:'answer',sdp});release();
+   await showPair('2 · Devolva a resposta','No aparelho que criou a sala, toque em Ler resposta do amigo e aponte a câmera do jogo para este QR. A partida conecta automaticamente.',code,null);
+  }catch(e){link?.close();pairingError(e,()=>joinCode(text).catch(e=>pairingError(e,join)));}
+  finally{release();}
  }
- function join(){showPair('Entrar na mesa próxima','Peça para quem criou a mesa tocar em Convidar amigo. Leia o convite ou cole o código abaixo.',null,joinCode);}
- function shutdown(){if(closed)return;closed=true;stopScan();clearTimeout(botTimer);persist();for(const link of peers.values()){try{link.send({type:'closed'});}catch{}link.close();}guest?.close();wake?.release().catch(()=>{});for(const request of requests.values()){clearTimeout(request.timeout);request.resolve(false);}requests.clear();}
+ async function join(){await showPair('Entrar na sala','Aponte a câmera do jogo para o convite mostrado no aparelho do anfitrião.',null,joinCode);$('near-scan')?.click();}
+ function shutdown(){if(closed)return;closed=true;pairGeneration++;replyChannel?.close();stopScan();clearTimeout(botTimer);persist();for(const link of peers.values()){try{link.send({type:'closed'});}catch{}link.close();}guest?.close();wake?.release().catch(()=>{});for(const request of requests.values()){clearTimeout(request.timeout);request.resolve(false);}requests.clear();}
  function menu(){showModal('<h2>Mesa próxima</h2><p>'+ (role==='host'?'Mantenha este aparelho aberto e desbloqueado. Os amigos conectam diretamente a ele.':'A mesa continua enquanto este menu está aberto.')+'</p><div class="actions"><button class="primary" id="near-resume">Voltar</button>'+(role==='host'?'<button class="secondary" id="near-add">Convidar amigo</button>':'')+'<button class="quiet" id="near-exit">Sair da mesa</button></div>');$('near-resume').onclick=closeModal;if($('near-add'))$('near-add').onclick=invite;$('near-exit').onclick=()=>{shutdown();location.assign(location.pathname);};}
  multiplayer={enabled:true,action,decorateLobby,get pending(){return busy||closed;},start:()=>action('start',{partner:$('companion').value,difficulty:new FormData(setup).get('difficulty')}),menu,result:()=>{
   if(GAME==='phase10'){phaseResult(info);return;}
@@ -1868,7 +1963,8 @@ function startNearby(){
  $('chat-form').onsubmit=async e=>{e.preventDefault();const input=$('chat-input'),text=input.value.trim();if(text&&await action('chat',{text}))if(input.value.trim()===text)input.value='';};
  $('brand').onclick=e=>{e.preventDefault();if(role)menu();else location.assign(location.pathname);};
  window.addEventListener('pagehide',shutdown);document.addEventListener('visibilitychange',()=>{if(!document.hidden){keepAwake();scheduleBot();if(state)render();}else stopScan();});
- const code=location.hash.slice(1);if(code.startsWith('NJ1.')){history.replaceState(null,'',location.pathname+location.search);joinCode(code).catch(e=>toast(e.message));}
+ const raw=location.hash.slice(1);if(raw){history.replaceState(null,'',location.pathname+location.search);let code;try{code=NearbyLink.extract(decodeURIComponent(raw));}catch{}if(code)NearbyLink.decode(code).then(pair=>{if(pair.game!==GAME)throw Error('Abra o mesmo jogo do convite.');if(pair.kind==='answer')return deliverAnswer(code,pair);showModal('<h2>Convite recebido</h2><p>Entre na sala pelo mesmo Wi-Fi ou hotspot, mesmo sem internet. No iPhone, permita a câmera quando solicitado.</p><button class="primary" id="near-open-link">Entrar na sala</button>');$('near-open-link').onclick=()=>joinCode(code).catch(e=>pairingError(e,join));}).catch(e=>toast(e.message));}
+ NearbyLink.preload().catch(()=>{});
  updateLineup();
 }
 

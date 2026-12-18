@@ -1,5 +1,5 @@
 /* Recursos públicos versionados. O cache não intercepta autenticação ou partidas. */
-const CACHE = 'noite-public-ble-80d3c5e8e42a';
+const CACHE = 'noite-public-ble-28b0d08e1fcc';
 const ROOT = new URL('./',self.location.href).href;
 const SHELL = ['index.html','manifest.webmanifest','vendor/supabase.js','vendor/fflate.js','vendor/qrcode.js','vendor/jsqr.js','icons/icon-192.png','icons/icon-512.png','icons/icon-maskable.png','icons/apple-touch-icon.png'];
 const ASSETS = new Set(SHELL.map(path=>new URL(path,ROOT).href));

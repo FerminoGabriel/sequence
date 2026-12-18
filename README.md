@@ -6,7 +6,7 @@ O Sequence também tem um aplicativo Capacitor com plugins BLE nativos para Andr
 
 - [Gerar, instalar e usar os aplicativos](BLUETOOTH.md)
 - [Resultados dos testes e validações físicas pendentes](VALIDACAO-BLUETOOTH.md)
-- [Builds e APKs de teste no GitHub Actions](../../actions/workflows/native-bluetooth.yml)
+- [Builds e APKs de teste no GitHub Actions](https://github.com/FerminoGabriel/sequence/actions/workflows/native-bluetooth.yml)
 - [Modo offline por bots e alternativa Wi-Fi](OFFLINE.md)
 
 ```sh

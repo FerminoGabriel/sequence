@@ -21,7 +21,8 @@ test('six encrypted sessions synchronize private views and reconnect without clo
   const t=host.session.table;t.state.turn=t.state.players.findIndex(p=>p.name==='Ana Paula');t.revision++;host.session.publish(true);await wait(()=>guests[0].views.at(-1).state.turn===0);
   const move=E.choose(t.state,'easy',()=>.3),revision=t.revision;await guests[0].session.request('play',{ci:move.ci,i:move.i},revision);await wait(()=>all.every(d=>d.views.at(-1).room.revision>revision));assert.equal(t.state.move,1);
   const before=JSON.stringify(t.state),seat=t.members.get(guests[0].session.me.id).seat;await guests[0].plugin.disconnect({peerId:host.plugin.id});await wait(()=>guests[0].session.waiting);await wait(()=>!guests[0].session.waiting&&guests[0].views.at(-1).state?.move===1);assert.equal(t.members.get(guests[0].session.me.id).seat,seat);assert.equal(JSON.stringify(t.state),before);
-  assert.equal(host.errors.length,0);assert(guests.every(d=>d.errors.length===0));
+  await host.plugin.stop();host.session.recoverHost();await wait(()=>!host.session.hostRecovering&&guests.every(d=>!d.session.waiting));assert.equal(JSON.stringify(t.state),before);
+  assert.deepEqual(host.errors,[]);assert.deepEqual(guests.flatMap(d=>d.errors),[]);
  }finally{await Promise.all(guests.map(d=>d.session.close()));await host.session.close();}
 });
 test('derived card channel is nonextractable and rejects tampered ciphertext',async()=>{

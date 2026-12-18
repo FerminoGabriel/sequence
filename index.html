@@ -847,7 +847,7 @@ class Session{
  async initialize(){
   if(!crypto.subtle)throw Error('Este sistema não oferece a criptografia necessária para proteger as cartas.');
   this.me=identity();
-  for(const [event,fn] of [['room',r=>{this.candidates.set(r.id,r);this.onRooms(r);} ],['connection',e=>this.connection(e)],['packet',e=>this.links.get(e.peerId)?.wire.receive(unbase64(e.data))],['failure',e=>this.fail(Error(e.message))]])this.listeners.push(await this.plugin.addListener(event,fn));
+  for(const [event,fn] of [['room',r=>{this.candidates.set(r.id,r);this.onRooms(r);} ],['connection',e=>this.connection(e)],['packet',e=>this.links.get(e.peerId)?.wire.receive(unbase64(e.data))],['failure',e=>{this.fail(Error(e.message));if(this.role==='host')this.recoverHost();}]])this.listeners.push(await this.plugin.addListener(event,fn));
   const status=await this.plugin.initialize();this.codec=codec(root.fflate);this.onStatus(status.enabled?'Bluetooth pronto.':'Ative o Bluetooth do aparelho.');
   this.heartbeat=setInterval(()=>{for(const link of this.links.values())if(link.authenticated){if(Date.now()-link.receivedAt>22000)this.drop(link,Error('A conexão Bluetooth não respondeu.'));else if(this.role==='guest')this.secure(link,{t:'ping'}).catch(e=>this.drop(link,e));}},5000);return status;
  }
@@ -921,10 +921,13 @@ class Session{
   const signature=JSON.stringify(this.meta);if(signature!==this.metaSignature){this.metaSignature=signature;this.plugin.updateHost({metadata:signature,name:'NJ|'+this.meta.host.slice(0,8)+'|'+this.meta.players+'/'+this.names.length}).catch(e=>this.fail(e));}
  }
  saveHost(){if(this.table)persist('ble-host-room-v1',{...this.table.save(),names:this.names});}
+ recoverHost(){if(this.closed||this.hostRecovering||!this.table)return;this.hostRecovering=true;for(const link of this.links.values()){clearTimeout(link.handshakeTimer);link.wire.close();if(link.identity)this.table.disconnect(link.identity);}this.links.clear();this.saveHost();this.onStatus('Bluetooth do anfitrião interrompido. Tentando reabrir a mesma sala…');
+  const attempt=async()=>{if(this.closed)return;try{await this.plugin.startHost({metadata:JSON.stringify(this.meta),name:'NJ|Mesa|1/'+this.names.length});this.hostRecovering=false;this.onStatus('Sala Bluetooth reaberta. Aguardando a reconexão dos amigos.');this.publish(true);}catch{this.hostRecoveryTimer=setTimeout(attempt,2500);}};this.hostRecoveryTimer=setTimeout(attempt,600);
+ }
  scheduleReconnect(){if(this.closed||this.reconnectTimer)return;this.reconnectTimer=setTimeout(async()=>{this.reconnectTimer=null;try{if(!this.reconnectScanning){await this.plugin.startScan();this.reconnectScanning=true;}const alternate=this.reconnectDelay>2000?[...this.candidates.values()].find(r=>r.id!==this.target.id&&Date.now()-(r.tried||0)>15000):null;if(alternate)alternate.tried=Date.now();await this.plugin.connect({peerId:alternate?.id||this.target.id});}catch{this.reconnectDelay=Math.min(10000,this.reconnectDelay*1.5);this.scheduleReconnect();}},this.reconnectDelay);}
- drop(link,error){clearTimeout(link.handshakeTimer);link.wire.close();this.plugin.disconnect({peerId:link.peerId}).catch(()=>{});this.fail(error);}
+ drop(link,error){if(this.closed||link.dropping||this.links.get(link.peerId)!==link)return;link.dropping=true;clearTimeout(link.handshakeTimer);link.wire.close();this.plugin.disconnect({peerId:link.peerId}).catch(()=>{});this.fail(error);}
  fail(error){this.onError(error);}
- async close(){if(this.closed)return;clearInterval(this.tick);clearInterval(this.heartbeat);clearTimeout(this.reconnectTimer);this.saveHost();if(this.role==='guest'){const link=[...this.links.values()].find(l=>l.authenticated);if(link)await Promise.race([this.secure(link,{t:'leave'}),new Promise(r=>setTimeout(r,1000))]).catch(()=>{});}this.closed=true;for(const link of this.links.values()){clearTimeout(link.handshakeTimer);link.wire.close();}for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(Error('Você saiu da sala.'));}this.pending.clear();await this.plugin.stop();for(const l of this.listeners)await l.remove();}
+ async close(){if(this.closed)return;clearInterval(this.tick);clearInterval(this.heartbeat);clearTimeout(this.reconnectTimer);clearTimeout(this.hostRecoveryTimer);this.saveHost();if(this.role==='guest'){const link=[...this.links.values()].find(l=>l.authenticated);if(link)await Promise.race([this.secure(link,{t:'leave'}),new Promise(r=>setTimeout(r,1000))]).catch(()=>{});}this.closed=true;for(const link of this.links.values()){clearTimeout(link.handshakeTimer);link.wire.close();}for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(Error('Você saiu da sala.'));}this.pending.clear();await this.plugin.stop();for(const l of this.listeners)await l.remove();}
 }
 root.NightBleSession={Session,saved,persist,shared,hostKeys,identity};
 if(typeof module!=='undefined')module.exports=root.NightBleSession;

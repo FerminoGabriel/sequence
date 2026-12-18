@@ -32,7 +32,7 @@ if(platform==='android'){
 }else{
  const dest=path.join(mobile,'ios/App/App');for(const file of ['SequenceBlePlugin.swift','BleViewController.swift'])fs.copyFileSync(path.join(root,'native/ios',file),path.join(dest,file));
  const plist=path.join(dest,'Info.plist');let info=fs.readFileSync(plist,'utf8');if(!info.includes('NSBluetoothAlwaysUsageDescription'))info=info.replace('</dict>',"<key>NSBluetoothAlwaysUsageDescription</key><string>Encontrar amigos e jogar Sequence por Bluetooth sem internet.</string>\n</dict>");fs.writeFileSync(plist,info);
- const storyboard=path.join(dest,'Base.lproj/Main.storyboard');let view=fs.readFileSync(storyboard,'utf8');view=view.replace('customClass="CAPBridgeViewController" customModule="Capacitor"','customClass="BleViewController" customModule="App" customModuleProvider="target"');fs.writeFileSync(storyboard,view);
+ const storyboard=path.join(dest,'Base.lproj/Main.storyboard');let view=fs.readFileSync(storyboard,'utf8');view=view.replace('customClass="CAPBridgeViewController" customModule="Capacitor"','customClass="BleViewController" customModule="App" customModuleProvider="target"');if(!view.includes('customClass="BleViewController"'))throw Error('O template iOS mudou; registre BleViewController antes de compilar.');fs.writeFileSync(storyboard,view);
  run('ruby',[path.join(root,'scripts/ios-project.rb')],mobile);
 }
 run(process.execPath,[cap,'sync',platform]);console.log(platform+' pronto para compilar.');

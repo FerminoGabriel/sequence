@@ -3,12 +3,13 @@
 ## Concluído
 
 - Build web e validação sintática de todos os scripts compilados.
-- Doze testes automatizados aprovados localmente e na primeira execução Linux do GitHub Actions.
-- Compilação nativa Swift/iOS para simulador aprovada na execução [50389412140](https://github.com/FerminoGabriel/sequence/actions/runs/50389412140). Não exige assinatura para simulador.
-- Compilação Kotlin/Android e APK debug aprovados na execução [50401268798](https://github.com/FerminoGabriel/sequence/actions/runs/50401268798), após corrigir o pacote obsoleto `tools` do instalador do SDK.
-- Aplicativo Android de teste gerado no artefato **Noite-de-Jogos-Android-debug** dessa execução.
+- Doze testes automatizados da versão final aprovados localmente e no Linux do GitHub Actions.
+- Compilações finais Android e iOS aprovadas na execução [50402913021](https://github.com/FerminoGabriel/sequence/actions/runs/50402913021), commit `b5268eebaeaa82a7a1819cb3ed5ba214c078a376`.
+- [APK Android debug, em ZIP](https://github.com/FerminoGabriel/sequence/actions/runs/50402913021/artifacts/17273652938).
+- [Aplicativo iOS para simulador](https://github.com/FerminoGabriel/sequence/actions/runs/50402913021/artifacts/17272784130). Não é um IPA para iPhone físico; a instalação física exige sua assinatura Apple no Xcode.
+- Publicação da interface web aprovada. A versão web mantém os modos anteriores e informa que Bluetooth exige o aplicativo nativo.
 
-Os testes cobrem regras preservadas para quatro jogadores, seis jogadores com cinco cartas em dois trios, cartas privadas para seis perspectivas, deduplicação, revisão obsoleta, reserva de identidade, retomada do estado salvo, deltas e recuperação por snapshot, CRC e fragmentos fora de ordem, perda de ACK, cinco links simultâneos de teste, partidas completas com bots, seis sessões criptografadas, reconexão e rejeição de cifra alterada.
+Os testes cobrem regras preservadas para quatro jogadores, seis jogadores com cinco cartas em dois trios, cartas privadas para seis perspectivas, deduplicação, revisão obsoleta, reserva de identidade, retomada do estado salvo, deltas e recuperação por snapshot, CRC e fragmentos fora de ordem, perda de ACK, cinco links simultâneos de teste, partidas completas com bots, seis sessões criptografadas, reconexão, reabertura automática do anfitrião e rejeição de cifra alterada.
 
 A simulação usa um adaptador de teste em Node. Nenhum desses resultados equivale a uma conexão BLE entre telefones físicos.
 

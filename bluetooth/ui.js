@@ -34,7 +34,7 @@ function startBluetooth(){
   $('ble-size').disabled=true;$('ble-create').classList.add('hidden');$('ble-search').classList.add('hidden');$('ble-rooms').classList.add('hidden');$('ble-leave').classList.remove('hidden');
   startButton.disabled=!next.host||next.room.status!=='waiting'||next.members.some(m=>m.seat===null);
   startButton.textContent=!chosen?'Escolha seu personagem':next.host?'Iniciar partida':'Aguardando o anfitrião';
-  setup.querySelector('h2').textContent='Sala de '+(next.members.find(m=>m.you&&next.host)?.seat!==undefined&&next.host?names[next.seat]||'Anfitrião':'amigos')+' · '+next.members.filter(m=>m.online).length+'/'+names.length;
+  setup.querySelector('h2').textContent='Sala de '+next.room.host+' · '+next.members.filter(m=>m.online).length+'/'+names.length;
   $('chat-input').disabled=!chosen;$('chat-form').querySelector('button').disabled=!chosen;
   for(const message of next.chat)if(message.id>lastMessage){if(Date.now()-Date.parse(message.created_at)<22000)Speech.say(message.speaker,message.body,true);lastMessage=message.id;}
   const chat=$('chat-messages');chat.replaceChildren();for(const m of next.chat.slice(-3)){const p=document.createElement('p');p.textContent=m.speaker+': '+m.body;chat.append(p);}
@@ -73,5 +73,5 @@ function startBluetooth(){
  $('ble-search').onclick=async()=>{try{const s=await initialize();roomList.clear();paintRooms();await s.scan();}catch(e){status.textContent=e.message;toast(e.message);}};
  $('ble-leave').onclick=leave;$('brand').onclick=e=>{e.preventDefault();if(session?.role)menu();else location.assign(location.pathname);};
  window.addEventListener('pagehide',()=>session?.saveHost());
- initialize().then(s=>s.scan()).catch(e=>{status.textContent=e.message;});
+ updateLineup();initialize().then(s=>s.scan()).catch(e=>{status.textContent=e.message;});
 }

@@ -34,12 +34,14 @@ once("const choices=[['On-line',''],['Offline · bots','&solo=1'],['Amigos próx
 once("for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+suffix;}","for(const a of document.querySelectorAll('.game-choice')){const game=a.classList.contains('phase-choice')?'phase10':'sequence';a.href='?game='+game+(game==='phase10'&&suffix==='&bluetooth=1'?'&solo=1':suffix);}");
 once("hint.textContent=suffix==='&nearby=1'?","hint.textContent=suffix==='&bluetooth=1'?'Sequence · Bluetooth exige aplicativo Android/iPhone':suffix==='&nearby=1'?");
 once("chooseMode(navigator.onLine?'':'&solo=1');","chooseMode(window.Capacitor?.isNativePlatform?.()?'&bluetooth=1':navigator.onLine?'':'&solo=1');");
+once("const paintCache=()=>{if(document.documentElement.dataset.appCache==='ready')", "const paintCache=()=>{if(window.Capacitor?.isNativePlatform?.()){cache.textContent='✓ Jogos instalados neste aparelho · Bluetooth nativo';return;}if(document.documentElement.dataset.appCache==='ready')");
 // Native packages contain their own web resources, independent of GitHub and PWA caches.
 once(" if (!('serviceWorker' in navigator)"," if(window.Capacitor?.isNativePlatform?.())return;\n if (!('serviceWorker' in navigator)");
 once("state.players.length===2?'seat-top':k===0?'seat-left':k===1?'seat-top':'seat-right'","state.players.length===6?['seat-left','seat-top-left','seat-top','seat-top-right','seat-right'][k]:state.players.length===2?'seat-top':k===0?'seat-left':k===1?'seat-top':'seat-right'");
 once("(state.config.count===4?'DUPLAS · ':'DUELO · ')","(state.config.count===6?'TRIOS · ':state.config.count===4?'DUPLAS · ':'DUELO · ')");
 once("state.config.count===4?'Sua dupla':'Você'","state.config.count===6?'Seu trio':state.config.count===4?'Sua dupla':'Você'");
 once("state.config.count===4?'Dupla rival':escapeHTML(state.players[1].name)","state.config.count===6?'Trio rival':state.config.count===4?'Dupla rival':escapeHTML(state.players[1].name)");
+once('<h3>Quatro personagens, duas duplas</h3>',"${new URLSearchParams(location.search).get('bluetooth')==='1'?'<h3>Mesa Bluetooth</h3><p>Quatro pessoas jogam em duas duplas, com seis cartas por pessoa. Seis pessoas jogam em dois trios alternados, com cinco cartas por pessoa. São necessárias duas sequências. O anfitrião valida as jogadas e salva a partida; após vinte segundos de desconexão, um bot pode assumir temporariamente. Mantenham o aplicativo aberto.</p>':''}<h3>Quatro personagens, duas duplas</h3>");
 once('</style>',read('bluetooth/style.css')+'\n</style>');
 html=html.trimEnd()+'\n';fs.writeFileSync(path.join(root,'index.html'),html);
 const sw=read('source/sw.js').replace(/const CACHE = '[^']+';/,"const CACHE = 'noite-public-ble-"+crypto.createHash('sha256').update(html).digest('hex').slice(0,12)+"';");fs.writeFileSync(path.join(root,'sw.js'),sw);

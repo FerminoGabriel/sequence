@@ -28,7 +28,7 @@ function tableClass(Base){return class BluetoothTable extends Base{
   const result={id:request.id,ok:!error,error};list.push(result);this.receipts.set(id,list.slice(-128));return result;
  }
  needsBot(){const s=this.state;if(!s||s.winner!==null)return false;const m=[...this.members.values()].find(m=>this.names[m.seat]===s.players[s.turn].name);return !m||(!m.online&&this.now()-m.disconnectedAt>=20000);}
- view(id){const v=super.view(id);v.room.id=this.roomId;v.room.maxPlayers=this.names.length;v.members=[...this.members].map(([key,m])=>({seat:m.seat,you:key===id,online:!!m.online}));if(v.state)for(const p of v.state.players){const m=[...this.members.values()].find(m=>this.names[m.seat]===p.name);p.human=!!m;p.online=!!m?.online;}return v;}
+ view(id){const v=super.view(id);v.room.id=this.roomId;v.room.maxPlayers=this.names.length;v.room.host=this.names[this.members.get('host')?.seat]||'Anfitrião';v.members=[...this.members].map(([key,m])=>({seat:m.seat,you:key===id,online:!!m.online}));if(v.state)for(const p of v.state.players){const m=[...this.members.values()].find(m=>this.names[m.seat]===p.name);p.human=!!m;p.online=!!m?.online;}return v;}
  save(){return {v:1,roomId:this.roomId,state:this.state,revision:this.revision,members:[...this.members],proofs:[...this.proofs],receipts:[...this.receipts]};}
  };}
 // Same intention/snapshot contract for cloud and BLE; no rules in either adapter.

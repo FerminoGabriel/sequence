@@ -19,10 +19,10 @@ class Wire{
   const data=bytes(await this.encode(message));if(!data.length||data.length>48000)throw Error('Estado da mesa excedeu o limite Bluetooth.');
   const size=Math.max(12,Math.min(504,this.mtu-8)),total=Math.ceil(data.length/size);if(total>255)throw Error('MTU insuficiente para esta mensagem.');
   const id=this.next++;if(this.next>65535)this.next=1;
-  let resolve,reject;const ack=new Promise((a,b)=>{resolve=a;reject=b;});ack.catch(()=>{});this.pending={id,resolve,reject};
+  let resolve,reject,acked=false;const ack=new Promise((a,b)=>{resolve=a;reject=b;});ack.catch(()=>{});this.pending={id,resolve:()=>{acked=true;resolve();},reject};
   try{
    for(let attempt=0;attempt<=this.retries;attempt++){
-    for(let i=0;i<total;i++){if(this.closed)throw Error('Conexão Bluetooth encerrada.');await this.sendRaw(frame(0,id,i,total,data.subarray(i*size,(i+1)*size)));}
+    for(let i=0;i<total;i++){if(acked)return;if(this.closed)throw Error('Conexão Bluetooth encerrada.');await this.sendRaw(frame(0,id,i,total,data.subarray(i*size,(i+1)*size)));}
     let timer;const received=await Promise.race([ack.then(()=>true),new Promise(r=>timer=setTimeout(()=>r(false),this.timeout))]).finally(()=>clearTimeout(timer));
     if(received)return;if(attempt===this.retries)throw Error('O aparelho não confirmou a mensagem Bluetooth.');
    }
